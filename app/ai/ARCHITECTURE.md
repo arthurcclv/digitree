@@ -385,8 +385,11 @@ chunk file by chunk file into Spark's fixed page pool (float32 centres,
 fetchers at once. It plans on `moveend` (`viewMoved`) as well as on
 `viewSettled`, and loads up to 3 captures at once, nearest the current view
 first. Captures past 10 km, or beyond `SPLAT_MAX_CAPTURES` (256), are
-unloaded. Those rules are `Residency` (`residency.ts`), a pure module the
-layer asks what to load and unload. A capture is fitted in true (WGS 84) metres and drawn with the map's
+unloaded. Of the loaded captures only the nearest, half the page pool's worth
+(64 on desktop), are drawn; the rest stay loaded but hidden, because Spark
+pins a drawn paged mesh's root page. Those rules are `Residency`
+(`residency.ts`), a pure module the layer asks what to load, unload and
+draw. A capture is fitted in true (WGS 84) metres and drawn with the map's
 metres per true metre on each axis (`trueMetreAxes`): Spark keeps only one
 scale of a mesh's matrix, so the per-axis part is a world modifier
 (`stretch.ts`). The whole transform is computed in one pure function,
@@ -421,7 +424,7 @@ camera still Spark would not redo either on its own. It is stacked last. Full co
 | `src/place.ts` | the app's `PLACE`: Taipei, UTC+8, the Da'an home view, the panel's daylight range. With `src/sources.ts`, the only place the city is named |
 | `src/ui/Panel.tsx` | `Panel` / `Slider` / `CheckboxRow` / `Segmented` / `Badge` / `Spinner` / `StatLine` primitives — presentational only |
 | `src/ui/cameraReadout.ts` | the status bar's coordinate and zoom formatting; pure, tested |
-| `src/ui/splatStateText.ts` | the splat panel's State line (`loading <id>` / `loading k`, `n/m loaded · k failed`); pure, tested |
+| `src/ui/splatStateText.ts` | the splat panel's State line (`loading <id>` / `loading k`, `n/m loaded · d drawn · k failed`); pure, tested |
 | `src/ui/Compass.tsx` | bearing rose, inline SVG, click resets north |
 | `src/ui/TreeCard.tsx` | the picked tree's card, rendered by `App` into the host's popup; knows no tree, only a title, a kind and rows |
 | `src/ui/LayerMenu.tsx` | the viewport's layer-visibility popover; owns only its own open/closed state |

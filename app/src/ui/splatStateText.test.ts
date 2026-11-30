@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { SplatStatus } from "../layers/splat";
 import { splatStateText } from "./splatStateText";
 
+// Every loaded capture drawn, unless the test says otherwise.
 const status = (s: Partial<SplatStatus>): SplatStatus => ({
   state: "ready",
   known: 0,
@@ -10,6 +11,7 @@ const status = (s: Partial<SplatStatus>): SplatStatus => ({
   errors: [],
   platformBudget: null,
   ...s,
+  drawn: s.drawn ?? s.loaded ?? 0,
 });
 
 describe("splatStateText", () => {
@@ -39,5 +41,13 @@ describe("splatStateText", () => {
     expect(splatStateText(status({ loaded: 3, known: 4, errors: [{ id: "x", message: "404" }] }), 15, 16)).toBe(
       "3/4 loaded · 1 failed",
     );
+  });
+
+  test("counts the drawn only when some loaded are hidden", () => {
+    expect(splatStateText(status({ loaded: 95, known: 95, drawn: 95 }), 15, 16)).toBe("95/95 loaded");
+    expect(splatStateText(status({ loaded: 95, known: 95, drawn: 64 }), 15, 16)).toBe("95/95 loaded · 64 drawn");
+    expect(
+      splatStateText(status({ loaded: 94, known: 95, drawn: 64, errors: [{ id: "x", message: "404" }] }), 15, 16),
+    ).toBe("94/95 loaded · 64 drawn · 1 failed");
   });
 });

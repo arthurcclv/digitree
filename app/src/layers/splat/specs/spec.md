@@ -1,8 +1,12 @@
 # Gaussian splat layer — spec
 
-> **Status: approved 2026-10-20, implemented. Revision 17 (two of Spark's
+> **Status: approved 2026-10-20, implemented. Revision 18 (only the nearest
+> loaded captures are drawn, half Spark's page pool's worth, so the rest give
+> their root pages back to detail) — approved 2026-11-30, implemented;** see
+> *Changes in revision 18*.
+> Revision 17 (two of Spark's
 > quality settings in the panel: `sortRadial`, checkbox "Radial sort", and
-> `coneFoveate`, slider "Edge detail") — approved 2026-11-17, implemented;**
+> `coneFoveate`, slider "Edge detail") — approved 2026-11-17, implemented;
 > see *Changes in revision 17*.
 > Revision 16 (the page pool holds float32 centres, `pagedExtSplats`, and is
 > 128 pages on desktop) — approved 2026-11-17, implemented; see *Changes in
@@ -154,7 +158,8 @@ Spark draws the captures through its **paged LoD**:
   in flight for an earlier view still finish before newer ones start
   (Spark has no cancellation), so more fetchers also shorten that wait.
 - **`lodCleanupTimeoutMs` is Spark's default, 3 s** (not passed). A capture
-  unrendered that long, whether hidden, below `minZoom` or unloaded, has its
+  unrendered that long, whether hidden, not among the drawn (*Drawn*),
+  below `minZoom` or unloaded, has its
   worker-side tree dropped and its pages returned to the pool. Rendering it
   again fetches them again, which is cheap: nothing is rebuilt.
 - **The budget is not capped at the pool.** At the default budget the pool is
@@ -657,6 +662,62 @@ from it.
   paged mesh needs at least its root page: 64 of the desktop pool's 128,
   which leaves 64 for detail, and 64 of iOS's 96, which leaves iOS 32, so
   distant tiles are coarser there. That is to be measured (*Open items*).
+  Since revision 18 only the nearest `drawLimit` hold a root page (*Drawn*).
+- **Drawn.** Of the loaded captures, only the **`drawLimit` nearest the
+  view** are drawn (`mesh.visible = true`). The rest stay loaded, with
+  their mesh in the scene, but hidden (`mesh.visible = false`). Distances are
+  as in *Order*: from the view at the latest plan to each capture's anchor.
+  Ties keep the order the captures finished loading in.
+  - **`drawLimit` is half of Spark's page pool**, read from the renderer:
+    `floor(maxPagedSplats / SPARK_PAGE_SPLATS × SPLAT_ROOT_SHARE)`, with
+    `SPLAT_ROOT_SHARE` 0.5. That is 64 on desktop (128 pages) and on other
+    mobile (128), and 48 on iOS (96). Before Spark's renderer exists nothing
+    is drawn, so no limit is needed.
+  - **Why.** Spark (checked in 2.4.0, `updateLodInstances` and
+    `SplatPager.driveFetchers`) culls no mesh by frustum or distance: every
+    drawn paged mesh takes part in the LoD. Each LoD update puts **every
+    drawn mesh's root chunk first** in the fetch order, nearest first, before
+    any detail chunk. Only pages outside the first `maxPages` of that order
+    can be reused, so **a drawn mesh's root page is never freed**, however
+    far it is. Measured 2026-11-30 against the remote stack (95 tiles, home
+    view, desktop): 95 of the 128 pages were roots, detail got 33, and
+    fetching stopped at exactly 128 chunks. Zooming in to z19 then fetched 6
+    more. With a 256-page pool it stopped at exactly 256, with 161 for detail.
+    The first 7 s went to the 95 roots (127 MB) before any detail chunk.
+  - **Why a count and not a radius.** A tile is 100 m, so a radius `r` holds
+    about π(`r`/100 m)² tiles: 300 m already about 28, 500 m about 78. A
+    radius bounds nothing as the mosaic grows. A count keeps the roots to
+    half the pool, whatever the density, and leaves the other half for
+    detail.
+  - **When.** Recomputed each time the layer plans (`moveend`, `viewSettled`,
+    shown, attached, `minZoom` changed) and each time a load finishes. Not
+    during a gesture: like loading, the drawn set changes when the camera
+    stops. The layer requests a frame only when some mesh's visibility
+    changed. A capture that finishes loading while the layer is not drawing
+    (hidden, or below `minZoom`) joins the scene hidden, and the next plan
+    decides whether it is drawn.
+  - **Hiding.** Spark drops a hidden mesh's worker tree and returns its pages
+    after `lodCleanupTimeoutMs` (3 s, Spark's default, unchanged). A capture
+    shown again within 3 s still has its pages. Later, Spark refetches its
+    root and the detail the view needs. No header is fetched and no mesh is
+    rebuilt. Those 3 s are the hysteresis: a short move that ranks a capture
+    out and back costs nothing.
+  - **Cost.** In a view that shows more than `drawLimit` tiles, the farthest
+    show no splats, only the map beneath. Accepted, because some bound is
+    needed anyway: past 128 tiles the desktop pool could not hold even their
+    roots (Spark then warns, `# paged SplatMeshes exceeds maxPages`).
+  - Everything else in this section is unchanged. A hidden capture counts as
+    loaded, toward `SPLAT_MAX_CAPTURES`, and is unloaded by distance and
+    count as before.
+  - Pure: `Residency.drawn(view, limit)` gives the ids of the `limit` loaded
+    captures nearest `view`. The layer sets each mesh's `visible` from it.
+  - **Measured after** (2026-11-30, the same run, remote stack, 95 tiles,
+    desktop, `drawLimit` 64): the first fill fetched 64 roots and 64 detail
+    chunks, against 95 and 33, and its first detail chunk came 2.3 s sooner
+    (8.1 s after the layer was shown, against 10.4 s). The pans fetched 2, 11
+    and 2 chunks, and the zoom to z19 fetched 11, against 6. The State line
+    read `95/95 loaded · 64 drawn`. Screenshots of the home view before and
+    after differ only at the far edge, where a few tiles no longer draw.
 - **Unloading** removes the mesh from the scene, disposes it, and forgets the
   capture (`loaded` and `known`). If its tile is planned again, it is found
   again and reloaded, which costs a header fetch and the pages the view
@@ -832,8 +893,10 @@ draws what revision 16 drew. The slider's range is
 
 Off by default, so nothing is fetched until it is asked for. The panel shows
 the state (`zoom in to z15`, `none in view`, `loading <id> (n/m)` with one
-loading or `loading k (n/m)` with several, `n/m loaded · k failed`). The map's credit line shows `SPLATS.attribution` while a
-capture is drawn, as it does the tree models' credit.
+loading or `loading k (n/m)` with several, `n/m loaded · d drawn · k failed`).
+`· d drawn` appears only when fewer than the loaded captures are drawn
+(*Drawn*); `SplatStatus` gains `drawn`, the number drawn. The map's credit
+line shows `SPLATS.attribution` while a capture is drawn, as it does the tree models' credit.
 
 ## Invariants
 
@@ -855,6 +918,8 @@ capture is drawn, as it does the tree models' credit.
 9. What the layer holds is bounded by Spark's page pool and
    `SPLAT_MAX_CAPTURES`, not by the captures in infra: no capture's whole file
    is ever fetched, and no more than 256 are loaded.
+10. At most `drawLimit`, half the page pool, of the loaded captures are drawn,
+    so roots never hold more than half the pool (*Drawn*).
 
 ## Tests
 
@@ -909,11 +974,17 @@ capture is drawn, as it does the tree models' credit.
   evicted one is found again; a whole mosaic of 64 tiles, 100 m apart, loads
   with none evicted; `settle` forgets loaded and queued captures past
   `SPLAT_KEEP_M` and keeps the rest; `clear` returns what was loaded.
+  `drawn(view, limit)`: every loaded capture when there are `limit` or
+  fewer; otherwise the `limit` nearest `view`, with ties in the order they
+  finished loading; never a capture queued or still loading; a different
+  view gives a different set; a 95-tile mosaic (10 × 10 tiles 100 m apart,
+  less 5) with `limit` 64 draws the 64 nearest its centre.
 - `splat/index.test.ts`: `splatStatus` is `loading` while `loading` is
   non-empty, whatever else holds.
 - `splat/records.test.ts`: the record's shape.
 - `ui/splatStateText.test.ts`: the panel's State line, `loading <id>` with one
-  loading and `loading k` with several.
+  loading and `loading k` with several; `· d drawn` only when `drawn` is
+  less than `loaded`.
 - `splat/mount.test.ts` on the fake map, with Spark and the store stubbed:
   bridge registration and clearing, `update` pushes only changes,
   `ensureAdded` after a style drop, dispose order, dispose aborting a tile
@@ -935,7 +1006,17 @@ capture is drawn, as it does the tree models' credit.
   after a failed import. The shared ground: `update` calls `setSnapToGround` only when
   `snapToGround` changed, and the initial value, `true` or `false`, reaches
   the layer; the layer re-places every loaded capture, and one loaded
-  later, by z alone. Quality: `update` calls `setSortRadial` and
+  later, by z alone. Drawn (with the fake renderer's `maxPagedSplats` set
+  to a few pages): once more captures have loaded than `drawLimit`, only the
+  nearest `drawLimit` meshes are visible and the rest are in the scene but
+  hidden; `drawLimit` follows the renderer's `maxPagedSplats` (desktop's
+  own 128 pages give 64, 96 give 48) and is `null` before the renderer
+  exists; a `moveend` toward the hidden ones shows them and hides the
+  farthest, and requests one frame; a `moveend` that changes no visibility
+  requests none; a nearer capture that finishes loading hides the farthest
+  drawn one; a capture that finishes loading while the layer is hidden stays
+  hidden until the next plan picks it; status reports `drawn`. Quality:
+  `update` calls `setSortRadial` and
   `setConeFoveate` only when each changed; the initial values reach
   `SparkRenderer`'s constructor (and Spark's defaults, `true` and `0.4`, are
   `DEFAULT_SPLAT_SETTINGS`'); a change after Spark has loaded sets the
@@ -969,7 +1050,14 @@ goes idle and sunlight/AO recompute. Neighbouring tiles meet with no gap or
 step at their shared edge, and where the scans once overlapped (KY0917A over
 KY0917C, and KZ0918-093638, -095308 and -101007-1/-2) a surface is drawn once,
 not once per scan. Against the live Martin, every capture's decoded z14
-`lngLat` equals the table's `lng`/`lat`. The measurements of *Level of
+`lngLat` equals the table's `lng`/`lat`. Revision 18 is measured with the
+same Playwright run as its *Why* (the home view, then three pans and a zoom
+to z19, every `.rad`/`.radc` request recorded, against the remote stack). It
+passes when the root chunks fetched (`-lod-0.radc`) number `drawLimit`, the
+detail chunks fill the rest of the pool (64 on desktop, against 33), and the
+zoom to z19 fetches more than the 6 chunks it did before. Screenshots of the
+home view before and after show which far tiles no longer draw. The
+results are recorded under *Drawn*. The measurements of *Level of
 detail* (first draw, fps orbiting, memory, how coarse a still view is) are
 repeated with every tile loaded, on desktop and on iOS, and recorded here.
 
@@ -990,16 +1078,25 @@ repeated with every tile loaded, on desktop and on iOS, and recorded here.
 - `ai/STACK.md`, `ai/ARCHITECTURE.md`, `ai/WORKFLOWS.md`: Spark, the `files`
   service, adding a capture (cleaning a scan, re-running the mosaic and
   building the tiles' LoD trees).
+- `ai/DECISIONS.md` (revision 18): only the nearest `drawLimit` loaded
+  captures are drawn, half the page pool, because Spark pins every drawn
+  mesh's root page; a count, not a radius. It rules out drawing every
+  loaded tile. Revisit if Spark gains mesh culling or root eviction, or if
+  overviews of the whole mosaic must show every tile.
+- `app/CLAUDE.md` folder map: `residency.ts` also decides which loaded
+  captures are drawn.
 - `infra/CLAUDE.md`, `infra/README.md`: the table, `georef.csv` and the
   loader's checks on it, the `splats` names, `FILES_PORT`.
 
 ## Open items
 
-1. **The page pool with the mosaic.** Every tile loaded holds a root page,
-   and since revision 16 the desktop pool is 128 pages, so 64 tiles hold half
-   of it. Measure as *Tests* says; if the pool starves (iOS first, then
-   desktop), the options are a larger `maxPagedSplats` (on desktop, back to
-   256 pages, at 512 MB each side) or larger tiles, each a spec change.
+1. **The page pool with the mosaic.** Every tile drawn holds a root page.
+   Measured 2026-11-30, the remote stack's 95 tiles held 95 of the desktop
+   pool's 128 pages (*Drawn*). Revision 18 caps the drawn tiles at half the
+   pool. Still open: whether half the pool is enough detail up close. If not,
+   the options are a larger `maxPagedSplats` (on desktop, back to 256 pages,
+   at 512 MB each side; measured: 161 detail pages instead of 33) or a
+   smaller `SPLAT_ROOT_SHARE`, each a spec change.
 2. **Seams between voxel winners** (`infra/specs/splat-mosaic.md`, *Open
    items*): neighbouring 1 m voxels won by different scans show those scans'
    misalignment as a step.
@@ -1010,6 +1107,33 @@ repeated with every tile loaded, on desktop and on iOS, and recorded here.
    that port in its URLs.
 4. **`SPLATS.attribution`** is a placeholder (`3DGS captures`) until the
    captures' credit is known.
+5. **`SPLAT_ROOT_SHARE`, and where distance is measured from** (approved
+   as drafted: 0.5, from the view's centre; revisit with measurements). 0.5:
+   it doubles the detail pages on desktop (33 → 64) and hides the farthest
+   31 of the remote stack's 95 tiles in any view that shows them all.
+   Distance is from the view's centre, as loading's is. At high pitch the
+   camera's ground point is behind the centre, so tiles just behind the
+   camera may be drawn while tiles near the horizon are hidden. Measuring
+   from the camera's ground point instead is the alternative.
+
+## Changes in revision 18
+
+- **Only the nearest `drawLimit` loaded captures are drawn** (*Which
+  captures load*, *Drawn*). `drawLimit` is half Spark's page pool, from the
+  renderer's `maxPagedSplats` and a new constant `SPLAT_ROOT_SHARE` (0.5): 64
+  on desktop, 48 on iOS. The rest stay loaded but hidden
+  (`mesh.visible = false`), and Spark returns their pages after 3 s.
+- Why: Spark pins every drawn mesh's root page, so with 95 tiles 95 of 128
+  pages were roots and detail stopped at 33 (measured, *Drawn*).
+- `Residency` gains `drawn(view, limit)`. The layer applies it on every plan
+  and after every load, and requests a frame only when a visibility changed.
+- `SplatStatus` gains `drawn`. The State line reads `n/m loaded · d drawn`
+  when some are hidden.
+- Unchanged: which captures load, unload or evict, `SPLAT_MAX_CAPTURES`, the
+  pool's size, `lodCleanupTimeoutMs`, and the settings. The mount gains no
+  member.
+- In the browser: a view showing more than `drawLimit` tiles no longer draws
+  the farthest. Up close, more of the pool goes to detail.
 
 ## Changes in revision 17
 

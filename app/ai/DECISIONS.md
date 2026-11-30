@@ -6,6 +6,40 @@ new entry — the old one stays, marked superseded.
 
 ---
 
+## 2026-11-30 — Only the nearest loaded splat captures are drawn, half the page pool's worth
+
+**Decision.**
+- **Of the loaded captures, only the `drawLimit` nearest the view are drawn**
+  (`mesh.visible = true`); the rest stay loaded, in the scene, hidden.
+  `drawLimit` is half Spark's page pool, from the renderer's
+  `maxPagedSplats` and `SPLAT_ROOT_SHARE` (0.5): 64 on desktop, 48 on iOS.
+  Distance is from the view's centre, as loading's is. The set is recomputed
+  on every plan and after every load. Splat spec revision 18.
+- **Why.** Spark 2.4.0 culls no mesh by frustum or distance, puts every drawn
+  paged mesh's root chunk first in its fetch order, and never frees a page
+  in the first `maxPages` of that order. So every drawn tile pins a root
+  page. Against the remote stack's 95 tiles, 95 of the desktop pool's 128
+  pages were roots and detail stopped at 33. Hidden, a mesh's pages return
+  to the pool after `lodCleanupTimeoutMs` (3 s), which doubles as the
+  hysteresis.
+- **Measured after** (same Playwright run, home view): 64 roots and 64 detail
+  pages, against 95 and 33; the zoom to z19 fetched 11 chunks, against 6.
+  The home view looks the same but for a few far tiles at its edge.
+
+**Rules out.** Drawing every loaded tile, which leaves detail whatever the
+roots do not take and breaks outright past 128 tiles. A radius instead of a
+count: 100 m tiles put about 78 within 500 m, so a radius bounds nothing as
+the mosaic grows.
+
+**Revisit if** Spark gains mesh culling or evicts roots of distant meshes; if
+an overview of the whole mosaic must show every tile; or if half the pool
+proves too little detail up close (then a larger pool, measured at 161
+detail pages with 256, or a smaller `SPLAT_ROOT_SHARE`). Measuring from the
+camera's ground point instead of the view's centre was considered and left
+open.
+
+---
+
 ## 2026-11-17 — Spark's sort order and edge foveation are viewer settings, applied with the camera still
 
 **Decision.**

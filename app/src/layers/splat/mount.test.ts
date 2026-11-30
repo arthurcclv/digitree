@@ -81,7 +81,11 @@ const modified = (mesh: THREE.Object3D, p: THREE.Vector3) =>
   (mesh as unknown as { worldModifier: FakeModifier }).worldModifier.apply({ gsplat: { center: p } }).gsplat.center;
 
 /** Spark, stubbed: meshes resolve or reject by URL, and nothing touches GL. */
-function fakeSpark({ failing = [], mobile = false }: { failing?: string[]; mobile?: boolean } = {}) {
+function fakeSpark({
+  failing = [],
+  mobile = false,
+  mobilePages = 128,
+}: { failing?: string[]; mobile?: boolean; mobilePages?: number } = {}) {
   const urls: string[] = [];
   const meshOptions: Record<string, unknown>[] = [];
   const rendererOptions: Record<string, unknown>[] = [];
@@ -117,9 +121,18 @@ function fakeSpark({ failing = [], mobile = false }: { failing?: string[]; mobil
     // Spark's own initial values for its re-sort and re-LoD triggers.
     sortedCenter = new THREE.Vector3().setScalar(Number.NEGATIVE_INFINITY);
     lodDirty = false;
-    constructor(options: { lodSplatCount?: number; lodSplatScale?: number; sortRadial?: boolean; coneFoveate?: number }) {
+    /** Spark's pool: what was passed, or its platform default (256 pages on desktop). */
+    maxPagedSplats: number;
+    constructor(options: {
+      lodSplatCount?: number;
+      lodSplatScale?: number;
+      sortRadial?: boolean;
+      coneFoveate?: number;
+      maxPagedSplats?: number;
+    }) {
       super();
       rendererOptions.push(options);
+      this.maxPagedSplats = options.maxPagedSplats ?? (mobile ? mobilePages : 256) * 65_536;
       this.lodSplatCount = options.lodSplatCount;
       this.lodSplatScale = options.lodSplatScale ?? 1;
       this.sortRadial = options.sortRadial ?? SPARK_SORT_RADIAL;
@@ -934,6 +947,133 @@ describe("ThreeSplatLayer frame", () => {
     expect(p.z - at.z).toBeCloseTo(3, 9);
     // The modifier's origin is a uniform: Spark regenerates on a new version.
     expect((mesh() as unknown as { updateVersion: ReturnType<typeof vi.fn> }).updateVersion).toHaveBeenCalled();
+    layer.dispose();
+  });
+});
+
+// *Which captures load*, Drawn: only the loaded captures nearest the view are
+// drawn, half the page pool's worth; the rest stay in the scene, hidden.
+describe("ThreeSplatLayer drawn", () => {
+  const TILE = "14/13723/7014";
+  /** Four captures about 50 m apart, eastwards, in one tile. */
+  const row = [0, 1, 2, 3].map((i) => splat(`c${i}`, 121.5385 + i * 0.0005, 25.0386));
+  const westEnd = { lng: row[0].lngLat[0], lat: 25.0386 };
+  const eastEnd = { lng: row[3].lngLat[0], lat: 25.0386 };
+
+  /**
+   * Shown at `centre`, with Spark's pool `pages` pages (on mobile; desktop
+   * passes its own), and, unless `finishAll` is false, every capture loaded.
+   */
+  async function shown({
+    pages = 4,
+    mobile = true,
+    centre = westEnd,
+    finishAll = true,
+  }: { pages?: number; mobile?: boolean; centre?: typeof westEnd; finishAll?: boolean } = {}) {
+    const spark = fakeSpark({ mobile, mobilePages: pages });
+    const { d } = deps({ [TILE]: row }, spark);
+    const statuses: SplatStatus[] = [];
+    const layer = new TestSplatLayer(SOURCE, d);
+    layer.onStatus = (st) => statuses.push(st);
+    const view = { centre };
+    const { f, map } = attached(17.5, centre);
+    (map as unknown as { getCenter: () => typeof centre }).getCenter = () => view.centre;
+    const repaint = vi.fn();
+    (map as unknown as { triggerRepaint: () => void }).triggerRepaint = repaint;
+    layer.onAdd(map, {} as WebGL2RenderingContext);
+    layer.setVisibility(true);
+    await settle();
+    await settle();
+    if (finishAll) {
+      for (let i = 0; i < row.length; i++) await spark.finishNext();
+      await settle();
+    }
+    const moveend = () => {
+      for (const fn of f.listeners.get("moveend") ?? []) (fn as () => void)();
+    };
+    return { layer, spark, view, statuses, repaint, moveend };
+  }
+
+  const visibleIds = (layer: ThreeSplatLayer) =>
+    [...loadedOf(layer)].filter(([, v]) => v.mesh.visible).map(([id]) => id).sort();
+  const scene = (layer: ThreeSplatLayer) => (layer as unknown as { scene: THREE.Scene }).scene;
+  const drawLimit = (layer: ThreeSplatLayer) => (layer as unknown as { drawLimit: () => number | null }).drawLimit();
+
+  test("past the limit, only the nearest are visible, and the rest stay in the scene, hidden", async () => {
+    // 4 pages: a limit of 2.
+    const { layer, statuses } = await shown();
+    expect(loadedOf(layer).size).toBe(4);
+    expect(visibleIds(layer)).toEqual(["c0", "c1"]);
+    for (const [, { mesh }] of loadedOf(layer)) expect(scene(layer).children).toContain(mesh);
+    expect(statuses.at(-1)).toMatchObject({ loaded: 4, drawn: 2 });
+    layer.dispose();
+  });
+
+  test("within the limit, every loaded capture is drawn", async () => {
+    const { layer, statuses } = await shown({ pages: 8 });
+    expect(visibleIds(layer)).toEqual(["c0", "c1", "c2", "c3"]);
+    expect(statuses.at(-1)).toMatchObject({ loaded: 4, drawn: 4 });
+    layer.dispose();
+  });
+
+  test("the limit is half the renderer's pool: desktop's own 128 pages give 64, 96 give 48", async () => {
+    for (const [options, limit] of [
+      [{ mobile: false }, 64],
+      [{ pages: 128 }, 64],
+      [{ pages: 96 }, 48],
+    ] as const) {
+      const { layer } = await shown(options);
+      expect(drawLimit(layer)).toBe(limit);
+      layer.dispose();
+    }
+  });
+
+  test("there is no limit before Spark's renderer exists", () => {
+    const layer = new TestSplatLayer(SOURCE, deps({}).d);
+    expect(drawLimit(layer)).toBeNull();
+    layer.dispose();
+  });
+
+  test("a moveend toward the hidden ones shows them, hides the farthest, and requests a frame; one that changes nothing requests none", async () => {
+    const { layer, view, repaint, moveend } = await shown();
+    repaint.mockClear();
+    moveend();
+    await settle();
+    expect(repaint).not.toHaveBeenCalled();
+
+    view.centre = eastEnd;
+    moveend();
+    await settle();
+    expect(visibleIds(layer)).toEqual(["c2", "c3"]);
+    expect(repaint).toHaveBeenCalledOnce();
+    layer.dispose();
+  });
+
+  test("a nearer capture that finishes loading hides the farthest drawn one", async () => {
+    // Shown at the east end, so the queue loads c3, c2, c1 first, then c0.
+    const { layer, spark } = await shown({ centre: eastEnd, finishAll: false });
+    // Finish c1 and c2 only: both drawn.
+    await spark.finish("c2-lod.rad");
+    await spark.finish("c1-lod.rad");
+    expect(visibleIds(layer)).toEqual(["c1", "c2"]);
+    // c3, the nearest, finishes: c1, now the farthest, is hidden.
+    await spark.finish("c3-lod.rad");
+    expect(visibleIds(layer)).toEqual(["c2", "c3"]);
+    layer.dispose();
+  });
+
+  test("a capture that finishes loading while the layer is hidden stays hidden until the next plan picks it", async () => {
+    const { layer, spark, statuses } = await shown({ finishAll: false });
+    layer.setVisibility(false);
+    // The three loads in flight (c0, c1, c2) finish while hidden.
+    for (let i = 0; i < 3; i++) await spark.finishNext();
+    expect(loadedOf(layer).size).toBe(3);
+    expect(visibleIds(layer)).toEqual([]);
+    expect(statuses.at(-1)).toMatchObject({ loaded: 3, drawn: 0 });
+
+    layer.setVisibility(true);
+    expect(visibleIds(layer)).toEqual(["c0", "c1"]);
+    expect(statuses.at(-1)).toMatchObject({ loaded: 3, drawn: 2 });
     layer.dispose();
   });
 });

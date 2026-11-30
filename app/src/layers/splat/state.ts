@@ -4,6 +4,8 @@ export interface SplatStatus {
   /** Captures found in the fetched tiles. */
   known: number;
   loaded: number;
+  /** Of the loaded, how many are drawn: the nearest, up to half the page pool (*Drawn*). */
+  drawn: number;
   /** The ids of the captures loading now, in the order they started. */
   loading: string[];
   errors: { id: string; message: string }[];

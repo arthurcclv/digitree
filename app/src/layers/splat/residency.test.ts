@@ -199,4 +199,70 @@ describe("Residency", () => {
     expect(r.counts()).toMatchObject({ known: 0, loaded: 0, loading: [] });
     expect(r.next(viewAt(0))).toBeNull();
   });
+
+  describe("drawn", () => {
+    test("every loaded capture when there are no more than the limit", () => {
+      const r = new Residency<string>();
+      r.offer([at("a", 0), at("b", 500), at("c", 900)]);
+      drain(r, viewAt(0));
+      expect([...r.drawn(viewAt(0), 3)].sort()).toEqual(["a", "b", "c"]);
+      expect([...r.drawn(viewAt(0), 10)].sort()).toEqual(["a", "b", "c"]);
+    });
+
+    test("otherwise the limit nearest the view, and a different view draws a different set", () => {
+      const r = new Residency<string>();
+      r.offer([at("a", 0), at("b", 100), at("c", 200), at("d", 300)]);
+      drain(r, viewAt(0));
+      expect([...r.drawn(viewAt(0), 2)].sort()).toEqual(["a", "b"]);
+      expect([...r.drawn(viewAt(300), 2)].sort()).toEqual(["c", "d"]);
+    });
+
+    test("ties keep the order the captures finished loading in", () => {
+      const r = new Residency<string>();
+      // Two captures at the same point: the same distance to the last bit.
+      r.offer([at("x", 10), at("y", 10)]);
+      const first = r.next(viewAt(0))!;
+      const second = r.next(viewAt(0))!;
+      // The second started finishes first, so it wins the tie.
+      r.done(second.splat, "second");
+      r.done(first.splat, "first");
+      expect([...r.drawn(viewAt(0), 1)]).toEqual([second.splat.id]);
+    });
+
+    test("never a capture queued or still loading", () => {
+      const r = new Residency<string>();
+      r.offer([at("near", 0), at("far", 500)]);
+      const n = r.next(viewAt(500))!; // far, nearest that view
+      expect(n.splat.id).toBe("far");
+      const m = r.next(viewAt(500))!;
+      r.done(n.splat, "far");
+      expect([...r.drawn(viewAt(0), 1)]).toEqual(["far"]);
+      r.done(m.splat, "near");
+      expect([...r.drawn(viewAt(0), 1)]).toEqual(["near"]);
+    });
+
+    test("a 95-tile mosaic with a limit of 64 draws the 64 nearest its centre", () => {
+      // 10 × 10 tiles 100 m apart, less the last row's 5 easternmost: 95.
+      const DEG_LAT_PER_M = DEG_PER_M * Math.cos((LAT * Math.PI) / 180);
+      const tiles: { splat: Splat; x: number; y: number }[] = [];
+      for (let row = 0; row < 10; row++)
+        for (let col = 0; col < 10; col++) {
+          if (row === 9 && col >= 5) continue;
+          const [x, y] = [col * 100, row * 100];
+          tiles.push({ splat: { ...at(`t${row}${col}`, x), lngLat: [LNG + x * DEG_PER_M, LAT + y * DEG_LAT_PER_M] }, x, y });
+        }
+      expect(tiles).toHaveLength(95);
+      const r = new Residency<string>();
+      r.offer(tiles.map((t) => t.splat));
+      const centre = frameAt(LNG + 450 * DEG_PER_M, LAT + 450 * DEG_LAT_PER_M);
+      drain(r, centre);
+      const drawn = r.drawn(centre, 64);
+      expect(drawn.size).toBe(64);
+      // In grid metres; 1 m of slack for the Mercator scale changing over 900 m.
+      const dist = ({ x, y }: { x: number; y: number }) => Math.hypot(x - 450, y - 450);
+      const farthestDrawn = Math.max(...tiles.filter((t) => drawn.has(t.splat.id)).map(dist));
+      const nearestHidden = Math.min(...tiles.filter((t) => !drawn.has(t.splat.id)).map(dist));
+      expect(farthestDrawn).toBeLessThanOrEqual(nearestHidden + 1);
+    });
+  });
 });

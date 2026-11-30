@@ -101,7 +101,9 @@ src/
                       camera through decomposeCamera; carries out what
                       Residency decides
       residency.ts    Residency — which captures load, wait, unload by
-                      distance and count, and failed; pure, no mesh
+                      distance and count, and failed, and which loaded
+                      ones are drawn (the nearest, half the page pool);
+                      pure, no mesh
       schema.ts       SplatSource; splatOf() — the one reading of a capture;
                       lodUrlOf, splatTiles, splatsIn
       frame.ts        the anchor (a LocalFrame; rebased) and placeCapture() —

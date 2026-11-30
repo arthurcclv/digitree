@@ -69,6 +69,13 @@ export const SPLAT_DESKTOP_POOL_PAGES = 128;
 export const SPARK_PAGE_SPLATS = 65_536;
 
 /**
+ * The share of Spark's page pool, in pages, that the drawn captures' root
+ * pages may take; the rest is left for detail. See *Which captures load*,
+ * Drawn.
+ */
+export const SPLAT_ROOT_SHARE = 0.5;
+
+/**
  * Spark's own defaults for `SparkRenderer.sortRadial` and `coneFoveate`, which
  * the layer starts from, so the image is unchanged until they are moved. See
  * *Settings*.

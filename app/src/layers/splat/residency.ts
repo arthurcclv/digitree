@@ -128,6 +128,24 @@ export class Residency<T> {
     return { unloaded, changed: unloaded.length > 0 || farLoading.length > 0 || far.length > 0 };
   }
 
+  /**
+   * The ids of the `limit` loaded captures nearest `view`; every one when there
+   * are no more than `limit`. Ties keep the order they finished loading in
+   * (the loaded map's order, and a stable sort). See *Which captures load*,
+   * Drawn.
+   */
+  drawn(view: View, limit: number): Set<string> {
+    const held = [...this.loaded.values()];
+    if (held.length <= limit) return new Set(this.loaded.keys());
+    return new Set(
+      held
+        .map((h) => ({ id: h.splat.id, dist: distanceM(h.splat, view) }))
+        .sort((a, b) => a.dist - b.dist)
+        .slice(0, limit)
+        .map((h) => h.id),
+    );
+  }
+
   /** Every loaded capture. */
   held(): Held<T>[] {
     return [...this.loaded.values()];

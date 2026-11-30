@@ -21,6 +21,7 @@ import {
   SPLAT_LOD_FETCHERS,
   SPLAT_MIN_ZOOM,
   SPLAT_NATIVE_LAYER_ID,
+  SPLAT_ROOT_SHARE,
 } from "./constants";
 import {
   lodUrlOf,
@@ -275,6 +276,36 @@ export class ThreeSplatLayer extends ThreeLayer {
     this.anchor ??= this.view;
     this.store.want(planTiles(this.view, this.deps.footprint(map), SPLAT_FETCH_HALF_M));
     this.collect();
+    this.applyDrawn();
+  }
+
+  /**
+   * Show the loaded captures `Residency.drawn` picks and hide the rest, and
+   * ask for a frame only when a visibility changed. Otherwise every drawn
+   * mesh pins a root page, the roots fill Spark's pool, and detail stops
+   * loading: close up, the captures stay coarse. See *Which captures load*,
+   * Drawn.
+   */
+  private applyDrawn(): void {
+    const limit = this.drawLimit();
+    if (limit === null || !this.drawing()) return;
+    const nearest = this.residency.drawn(this.view, limit);
+    let changed = false;
+    for (const { splat, value } of this.residency.held()) {
+      const visible = nearest.has(splat.id);
+      if (value.mesh.visible === visible) continue;
+      value.mesh.visible = visible;
+      changed = true;
+    }
+    if (!changed) return;
+    this.report();
+    this.repaint();
+  }
+
+  /** Half Spark's page pool, in captures; `null` before its renderer exists. */
+  private drawLimit(): number | null {
+    if (!this.sparkRenderer) return null;
+    return Math.floor((this.sparkRenderer.maxPagedSplats / SPARK_PAGE_SPLATS) * SPLAT_ROOT_SHARE);
   }
 
   /** Queue every newly seen capture, nearest first, and start the next load. */
@@ -337,15 +368,21 @@ export class ThreeSplatLayer extends ThreeLayer {
       await mesh.initialized;
       // Disposed, or forgotten by a settle past `SPLAT_KEEP_M` (`clear` on
       // dispose forgets it too): the mesh is not wanted.
-      const drawn: Drawn = { mesh, stretch };
-      if (this.disposed || !this.residency.done(splat, drawn)) {
+      const loaded: Drawn = { mesh, stretch };
+      if (this.disposed || !this.residency.done(splat, loaded)) {
         mesh.dispose();
       } else {
         mesh.matrixAutoUpdate = false;
         mesh.opacity = this.opacity;
         // Placed from the anchor now, which may have moved during the load.
-        this.apply(drawn, this.place(splat, this.anchor!));
+        this.apply(loaded, this.place(splat, this.anchor!));
+        // Hidden until `applyDrawn` picks it, now or, if the layer is not
+        // drawing, at the next plan. Otherwise it joins visible whatever its
+        // rank, and the status counts it drawn.
+        mesh.visible = this.drawLimit() === null;
         this.scene.add(mesh);
+        // A nearer capture may push the farthest drawn one out.
+        this.applyDrawn();
       }
     } catch (e) {
       this.residency.failed(splat, e instanceof Error ? e.message : String(e));
@@ -407,6 +444,7 @@ export class ThreeSplatLayer extends ThreeLayer {
     this.onStatus?.(
       splatStatus({
         ...this.residency.counts(),
+        drawn: this.residency.held().filter(({ value }) => value.mesh.visible).length,
         platformBudget: this.sparkRenderer?.defaultSplatTarget() ?? null,
       }),
     );
