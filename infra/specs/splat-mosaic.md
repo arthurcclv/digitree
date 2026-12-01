@@ -1,6 +1,12 @@
 # Spec — `splat-mosaic.mjs`: every cleaned scan, in one frame, cut into 100 m tiles, the best scan per voxel
 
-Status: **revision 1, approved 2026-10-29; its heights revised (no datum:
+Status: **revision 2, approved 2026-11-30**: every scan declares its
+**type** (`aerial`, `ground` or `merged`) in its
+`process_splat_config.json`, and a **voxel column** (every voxel at one 1 m
+(E, N), at any height) that holds a merged scan's splats takes splats from
+merged scans only. See *Scan types*, *The selection* and *Changes from
+revision 1*. Written with `process-splat.md` revision 18, which adds the
+key. Revision 1, approved 2026-10-29; its heights revised (no datum:
 a tile stores ellipsoidal heights and records its own ground) and approved
 2026-10-30.** Approved with the
 revisions to the other specs listed in *Downstream changes this spec
@@ -112,7 +118,35 @@ not found. The mosaic fails, naming the scan, on:
 - scans that do not all name the same EPSG. Within one UTM zone the move into
   the common frame is a pure translation (below). Across zones it is not, and
   that is out of scope;
-- no clean scans at all.
+- no clean scans at all;
+- a scan without a type (*Scan types*).
+
+## Scan types
+
+Each scan in the mosaic is one of three types, read from the `type` key of
+its `original/<scan>/process_splat_config.json` (`process-splat.md`,
+*Per-scan config*):
+
+| type | what it is |
+| --- | --- |
+| `aerial` | captured from the air (a drone) |
+| `ground` | captured from the ground (a handheld or vehicle scanner) |
+| `merged` | aerial and ground captures already combined into one scan |
+
+A merged scan has the facades and the roofs of what it covers from one
+alignment, so where one reaches it is preferred over any aerial or ground
+scan, at every height (*The selection*).
+
+- **Every scan must have a type.** The mosaic reads every scan's config,
+  through `process-splat-config.mjs`'s `readType`, while it checks the scans'
+  headers: before the temporary directory exists, and so before any splat
+  is read. It fails, naming the scan and the file, when a scan has no
+  config, the config has no `type`, or the config is refused by
+  `process-splat.sh`'s rules (a bad type among them). There is no default:
+  a merged scan treated as ground would lose to nothing it should.
+- The type is read at mosaic time from `original/`, not carried in
+  `clean/<scan>.ply`, so changing a scan's type needs a new mosaic but not
+  a new `process-splat.sh` run.
 
 ## The common frame
 
@@ -171,9 +205,20 @@ the voxels it reaches. Every other voxel keeps its winner.
 
 ## The selection
 
-For every voxel that holds splats of at least one scan:
+**Merged columns first.** A tile's **voxel column** at (e, n) is every voxel
+`[e, e + 1) × [n, n + 1) × [h, h + 1)`, for every h. A column is **merged**
+when at least one merged scan has a splat in any of its voxels. In a merged
+column, only merged scans are **candidates**: in each of its voxels, the
+splats of aerial and ground scans are dropped, whatever their quality, and
+a voxel there with no merged splats is left empty. So a merged scan's
+footprint is drawn from merged scans alone, at every height, and an aerial
+roof or a ground scan's facade is never stitched under or over it. In a
+column that is not merged, every scan with splats in the voxel is a
+candidate, aerial and ground alike, as in revision 1.
 
-1. Each scan with splats in it gets a **score** for that voxel. The score is
+For every voxel that holds splats of at least one candidate:
+
+1. Each candidate gets a **score** for that voxel. The score is
    computed from that scan's splats in that voxel alone: their positions
    within the voxel, opacity, scales, rotation and colour. No other input
    is used: not the scan's poses, RTK, distance to the camera path, or the
@@ -186,8 +231,11 @@ For every voxel that holds splats of at least one scan:
 3. Every splat of the chosen scan in that voxel goes into the voxel's tile.
    No splat of any other scan in that voxel is kept.
 
-A voxel with one scan in it keeps that scan's splats, with no scoring
-needed, and the module is still called so that its report counts every voxel.
+A voxel with one candidate keeps that scan's splats, with no scoring
+needed, and the module is still called so that its report counts every voxel
+with a candidate. A voxel in a merged column with none is not passed to the
+module; it is counted as `excluded_voxels` (*Output contract*). The quality
+module is not told the types: it sees candidates only, as before.
 
 **Known effect, not corrected:** neighbouring voxels can be won by different
 scans, so a surface can be stitched from two scans at a 1 m pitch. Where the
@@ -268,7 +316,7 @@ comment epsg <EPSG>
 comment offsetx <E0 + 50>
 comment offsety <N0 + 50>
 comment offsetz 0
-comment mosaic splat-mosaic revision 1, quality <name> v<version>
+comment mosaic splat-mosaic revision 2, quality <name> v<version>
 property float x          … y, z
 property float f_dc_0     … f_dc_1, f_dc_2
 property float opacity
@@ -332,21 +380,25 @@ Numbers are written in their shortest exact form (JavaScript's
 
 ```json
 {
-  "revision": 1,
+  "revision": 2,
   "quality": { "name": "coverage-sharpness", "version": 1 },
   "ground": { "bin_m": 0.1, "peak_fraction": 0.2 },
   "epsg": 32651,
-  "scans": [{ "scan": "KY0917A", "offset": [352619.57, 2770018.47, 26.36], "splats": 7123456, "kept": 3011223, "voxels_won": 812345 }],
-  "tiles": [{ "id": "32651-352600-2770000", "splats": 1834221, "voxels": 61234, "contested_voxels": 20412, "won_by": { "KY0917A": 40211, "KY0917C": 21023 },
+  "scans": [{ "scan": "KY0917A", "type": "ground", "offset": [352619.57, 2770018.47, 26.36], "splats": 7123456, "kept": 3011223, "voxels_won": 812345 }],
+  "tiles": [{ "id": "32651-352600-2770000", "splats": 1834221, "voxels": 61234, "contested_voxels": 20412, "merged_columns": 3120, "excluded_voxels": 412, "won_by": { "KY0917A": 40211, "KY0917C": 21023 },
               "ground": { "ground_m": 24.98731, "bin_splats": 98213, "peak_m": 25.0, "peak_splats": 101554, "lowest_m": 22.43 } }],
   "dropped_tiles": [{ "id": "32651-352500-2769800", "splats": 52 }],
   "ground_steps": [{ "tiles": ["32651-352600-2770000", "32651-352700-2770000"], "step_m": 0.12 }],
-  "totals": { "splats_in": 0, "splats_kept": 0, "splats_dropped": 0, "voxels": 0, "contested_voxels": 0, "largest_ground_step_m": 0.12 }
+  "totals": { "splats_in": 0, "splats_kept": 0, "splats_dropped": 0, "voxels": 0, "contested_voxels": 0, "merged_columns": 0, "excluded_voxels": 0, "largest_ground_step_m": 0.12 }
 }
 ```
 
-`contested_voxels` are the ones with more than one scan in them, which is
-where the selection made a choice. A tile's `ground` gives the estimate
+`contested_voxels` are the ones with more than one candidate in them, which is
+where the selection made a choice. `voxels` counts the voxels with a
+candidate, which are the ones kept. `merged_columns` counts the tile's merged
+columns, and `excluded_voxels` the voxels in them that held splats of aerial
+or ground scans only, and so were left empty. A scan's `type` is its
+config's. A tile's `ground` gives the estimate
 (`ground_m`) and how it was reached: the splats in the ground bin, the
 peak bin's floor (`peak_m`, `b · GROUND_BIN_M`) and count, and the lowest
 splat's H. `ground_steps` lists every pair of tiles that share an edge
@@ -372,8 +424,9 @@ failed run leaves no `tiles/` either. A tile that no longer exists is removed fr
 `tiles/`. `lod/` is `build-lod.sh`'s, and the mosaic does
 not touch it.
 
-**Reported on stdout**: the scans, and for each scan its splats in and kept;
-the number of tiles, voxels and contested voxels; each tile's ground; the
+**Reported on stdout**: the scans, and for each scan its type, splats in and kept;
+the number of tiles, voxels, contested voxels, merged columns and excluded
+voxels; each tile's ground; the
 tiles dropped and their splats; the largest step between neighbouring
 tiles and which two; the totals.
 
@@ -391,8 +444,10 @@ stops at 2²⁴ (about 16.7 M) entries.
    run lasts is about the size of the cleaned scans again, and the buckets
    are deleted with the directory.
 2. **Per tile**, in id order: read the tile's buckets, one per scan that
-   reaches it. Group each scan's splats by voxel, score each (voxel, scan)
-   with the quality module, and let it choose per voxel. Estimate the
+   reaches it. Find the tile's merged columns from its merged scans'
+   splats. Group each scan's splats by voxel, score each (voxel, scan)
+   with the quality module, and let it choose per voxel among the
+   candidates. Estimate the
    tile's ground from the kept splats (*The ground*). Then write the tile:
    each scan in name order, each of its splats in file order, keeping those
    whose voxel that scan won. The count is known before the header is
@@ -522,6 +577,17 @@ PLYs with real georeferenced headers in `original/` and cleaned copies in
   uses a stub quality module through the module seam
   (`specs/voxel-quality.md`, *The seam*), so it does not depend on the real
   metric's numbers;
+- **types**: in one tile, a merged scan, an aerial scan and a ground scan,
+  with a stub quality module that prefers the aerial scan everywhere. In a
+  voxel the merged and aerial scans share, the merged scan keeps its splats;
+  in a voxel of that column above it, held by the aerial scan alone, and in
+  one below it, held by the ground scan alone, nothing is kept, and both are
+  in `excluded_voxels`. In a neighbouring column with no merged splat the
+  aerial scan wins over the ground scan as the stub says, and a voxel held
+  by the ground scan alone keeps it. A column whose only merged splat is
+  high in it is still merged. `mosaic.json`'s `type`, `merged_columns` and
+  `excluded_voxels` match, and `splats_in` = `splats_kept` +
+  `splats_dropped` + the splats the selection dropped still holds;
 - **output**: the PLY header and property order, `georef.csv` (header, sort,
   values), and `mosaic.json`'s counts add up (`splats_kept` = sum of tile
   splats = sum of scans' `kept`);
@@ -540,7 +606,9 @@ PLYs with real georeferenced headers in `original/` and cleaned copies in
   `SPLATS_GEOREF` naming a directory: after the tiles are swapped, so they
   are moved back). A run that fails after making `tiles/`, by a quality
   module whose `choose` returns no index, leaves no `tiles/`;
-- **refusals**: mixed EPSG, a clean scan without its original folder,
+- **refusals**: a scan with no `process_splat_config.json`, one whose config
+  has no `type`, and one whose `type` is `"drone"`, each named, with no
+  `tiles/` made and the previous mosaic untouched; mixed EPSG, a clean scan without its original folder,
   without its `point_cloud.ply`, with a `point_cloud.spz` in its place, or
   without a georeferenced header, a layout missing a property or with SH > 0, and no
   clean scans.
@@ -573,6 +641,29 @@ and every `georef*.csv` fixture gains the column. In `app/`,
   the PLY's georeference), 2026-10-21 (`source/`) and 2026-10-20 (placed from
   control points), and the datum groups' entry (`altitude_m` = `OFFSETZ −
   datum`).
+
+## Changes from revision 1
+
+- Every scan needs a `type` in its `process_splat_config.json`, checked
+  before any splat is read (*Scan types*). Every delivered scan had a config
+  already; the operator adds `type` to each: the five `*_aerial` scans are
+  `aerial`, the rest `merged`.
+- A voxel column with a merged scan's splat takes merged scans only, at
+  every height (*The selection*). Columns without one choose as before.
+- The tile header says `revision 2`; `mosaic.json` is `revision: 2`, each
+  scan carries its `type`, and each tile and the totals carry
+  `merged_columns` and `excluded_voxels`. `voxels` and `contested_voxels`
+  count candidates now, which is what they counted where no column is
+  merged.
+- The quality module, its seam and `specs/voxel-quality.md` do not change.
+- Tests: *types* and the new refusals (*Tests*); every scan
+  `test/splat-mosaic.sh` writes (its `mk_scan`) carries a config with a
+  type, `ground` unless the case names another.
+- Docs: `infra/CLAUDE.md` (the layout block's `splat-mosaic.mjs` line and
+  the mosaic rule), `infra/README.md` and `app/ai/WORKFLOWS.md` (the
+  pipeline's mosaic step), and a 2026-11-30 entry in `app/ai/DECISIONS.md`
+  recording why merged scans win whole columns, and why a type is required
+  rather than defaulted.
 
 ## Why each tile has its own ground
 

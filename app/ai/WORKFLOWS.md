@@ -307,7 +307,10 @@ a capture, turn on **Gaussian splats → Captures** and check:
   two scans can show a small step where neighbouring 1 m voxels were won by
   different scans; its size is those scans' misalignment (`infra/specs/splat-mosaic.md`,
   *Open items*). Where scans used to overlap, a wall or kerb should appear
-  once, not doubled.
+  once, not doubled. Where a merged scan reaches, no drone or ground splat
+  shows at any height in that metre of ground: a drone roof beside a merged
+  scan stops at the merged scan's footprint, and `mosaic.json`'s
+  `excluded_voxels` counts what was dropped (*Scan types* in that spec).
 - **Shape at every angle.** Splats keep their shape at high pitch and any
   bearing, with the panel open (padding moves the principal point). Stretched
   or exploding splats mean `decomposeCamera` was bypassed.

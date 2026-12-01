@@ -6,6 +6,42 @@ new entry — the old one stays, marked superseded.
 
 ---
 
+## 2026-11-30 — A scan has a type, and merged scans win whole voxel columns
+
+**Decision.**
+- **Every scan in the mosaic declares a `type`** in its
+  `process_splat_config.json`: `aerial`, `ground` or `merged` (aerial and
+  ground already combined into one scan). The mosaic requires it of every
+  scan and fails, naming the scan, before reading any splat; there is no
+  default. `process-splat.sh` checks the value but does nothing with it.
+  `splat-mosaic.md` revision 2, `process-splat.md` revision 18.
+- **A 1 m voxel column holding any merged scan's splat takes merged scans
+  only**, at every height: aerial and ground splats in it are dropped
+  whatever their quality, and a voxel there with no merged splat is left
+  empty. Columns without a merged splat choose by quality, aerial and
+  ground alike, as before. The quality module is not told the types.
+- **Why.** A merged scan's facades and roofs come from one alignment.
+  Letting a drone or ground scan win single voxels inside its footprint
+  stitches two alignments together at a 1 m pitch, and the steps show
+  (`splat-mosaic.md`, *Known effect*). Doing it by column, not by voxel,
+  also keeps a drone roof or a ground scan's overhang from being drawn
+  over or under the merged surface. The type is required rather than
+  defaulted because a merged scan left untagged would silently compete as
+  ground.
+- The delivered `*_aerial` scans are `aerial`; every other scan is `merged`.
+
+**Rules out.** Ranking merged scans by quality bonus (a voxel could still
+go to another scan); filling the gaps a merged column leaves above or below
+its splats with aerial or ground splats; reading the type from the PLY's
+`comment source`, which names the scanner, not how the scan was assembled.
+
+**Revisit if** merged columns leave visible holes where a drone scan
+reaches higher than the merged one (`excluded_voxels` in `mosaic.json`
+says how much is dropped); or if ground scans that are not merged come
+back and need their own precedence over aerial.
+
+---
+
 ## 2026-11-30 — Only the nearest loaded splat captures are drawn, half the page pool's worth
 
 **Decision.**

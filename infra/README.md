@@ -368,12 +368,15 @@ delivered folder, and one no tool writes:
   "max_scale": 0.5,
   "floaters": { "size": 0.05, "opacity": 0.1, "min": 0.004 },
   "skip": ["size"],
+  "type": "merged",
   "note": "why this scan needs its own values"
 }
 ```
 
-Only `version` (1) is required; any of `footprint_cell`, `cell`, `min_density`, `max_scale`,
-`scale_ratio`, `floaters` and `skip` may follow. Each setting comes from its flag on
+Only `version` (1) is required here; any of `footprint_cell`, `cell`, `min_density`, `max_scale`,
+`scale_ratio`, `floaters`, `skip` and `type` may follow. `type` — `aerial`,
+`ground` or `merged` — is checked here but used only by the mosaic, which
+requires it of every scan (below). Each setting comes from its flag on
 the command line, else the config, else the default, and the log's
 `settings:` line says which. The file is checked whole before anything runs:
 bad JSON, an unknown (misspelt) key, a number written as a string or a value
@@ -420,6 +423,17 @@ denser scan wins. That method is `scripts/voxel-quality.mjs`, a module of its
 own behind a small seam, so it can be tuned or replaced
 (`specs/voxel-quality.md`).
 
+**Merged scans win whole columns.** Each scan's config names its `type`:
+`aerial` (a drone), `ground`, or `merged` (aerial and ground already
+combined). A 1 m voxel column — every voxel at one (E, N), at any height —
+holding any merged scan's splat takes splats from merged scans only: aerial
+and ground splats in it are dropped at every height, and a voxel there with
+no merged splat is left empty. Elsewhere aerial and ground scans compete on
+quality as above. Every delivered `*_aerial` scan is `aerial`, every other
+`merged`. A scan without a type fails the mosaic before anything is read.
+`mosaic.json` gives each scan's type and each tile's `merged_columns` and
+`excluded_voxels`.
+
 Because the map has no terrain, each tile also records **its own ground**:
 the lowest 0.1 m layer of its splats' heights holding at least a fifth as
 many as the densest layer, which is the ground in all but a tile whose
@@ -444,7 +458,7 @@ splats is removed. A tile left with fewer than 10,000 splats is dropped,
 listed in `mosaic.json`'s `dropped_tiles`: it is a scan's stray fringe,
 floaters and sky, with no ground to stand on. It refuses scans in different UTM zones, a clean scan
 without its original's georeferenced `point_cloud.ply`, and spherical
-harmonics beyond degree 0. While it runs it needs about the clean scans' size
+harmonics beyond degree 0, and a scan without a `type`. While it runs it needs about the clean scans' size
 again in free disk, for its per-tile buckets.
 
 **The LoD trees.** The app draws each tile through Spark's paged LoD: a tree

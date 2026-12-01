@@ -314,6 +314,14 @@ echo '{"version": 1}' > "$cfg"
 process configured > /dev/null
 expect "a config with only version gives the same output as none" "$(sum "$cout")" "$plain"
 expect_contains "  and says defaults" "$(plain configured)" "    settings: defaults"
+untyped=$(process configured | grep '^    settings:')
+# A type is for the mosaic: checked here, and changes nothing.
+for type in aerial ground merged; do
+  echo "{\"version\": 1, \"type\": \"$type\"}" > "$cfg"
+  log=$(process configured)
+  expect "type $type gives the same output as none" "$(sum "$cout")" "$plain"
+  expect "  and the same settings line" "$(grep '^    settings:' <<< "$log")" "$untyped"
+done
 echo '{"version": 1, "floaters": {"size": 0.05, "opacity": 0, "min": 0.004}}' > "$cfg"
 log=$(process configured)
 expect_contains "a floaters part of 0 is accepted and reaches -F as 0" "$log" "floaters 0.05,0,0.004"
@@ -346,9 +354,27 @@ refused "a misspelt step"              '{"version": 1, "skip": ["floater"]}'    
 refused "a step that is not a name"    '{"version": 1, "skip": [1]}'             '"skip" names an unknown step 1'
 refused "a step named twice"           '{"version": 1, "skip": ["size", "size"]}' '"skip" names a step more than once'
 refused "density skipped without size" '{"version": 1, "skip": ["density"]}'     '"skip" names "density" without "size"'
+refused "an unknown type"              '{"version": 1, "type": "drone"}'         '"type" must be one of aerial, ground, merged, got "drone"'
+refused "a type in another case"       '{"version": 1, "type": "Aerial"}'        '"type" must be one of aerial, ground, merged, got "Aerial"'
+refused "a type that is a number"      '{"version": 1, "type": 1}'               '"type" must be one of aerial, ground, merged, got 1'
+refused "a null type"                  '{"version": 1, "type": null}'            '"type" must be one of aerial, ground, merged, got null'
 expect "  each leaves the previous output" "$(sum "$cout")" "$kept"
 expect "  and no temporary file" "$(ls -A "$SPLATS_CLEAN_DIR" | grep -c '^\.' || true)" 0
 rm -f "$cfg" "$SPLATS_CLEAN_DIR"/configured.*
+
+case_ "readType, the mosaic's reader of a scan's type"
+rt() { node --input-type=module -e '
+  const { readType } = await import(process.argv[1]);
+  try { console.log(readType(process.argv[2])); } catch (e) { console.log(`refused: ${e.message}`); }' -- "$PWD/scripts/process-splat-config.mjs" "$1"; }
+tcfg=$(mktemp)
+echo '{"version": 1, "type": "merged", "skip": ["floaters"]}' > "$tcfg"
+expect "returns the type" "$(rt "$tcfg")" merged
+echo '{"version": 1}' > "$tcfg"
+expect "refuses a file without one, naming it" "$(rt "$tcfg")" "refused: $tcfg: has no \"type\" (one of aerial, ground, merged); the mosaic needs every scan's"
+echo '{"version": 1, "type": "ground", "cell": "2"}' > "$tcfg"
+expect "refuses a file readConfig refuses" "$(rt "$tcfg")" "refused: $tcfg: \"cell\" must be a number, got \"2\""
+rm "$tcfg"
+expect_contains "refuses a missing file" "$(rt "$tcfg")" "refused: $tcfg: cannot be read (ENOENT)"
 
 case_ "a config's skipped steps"
 cfg=$SPLATS_ORIGINAL_DIR/configured/process_splat_config.json

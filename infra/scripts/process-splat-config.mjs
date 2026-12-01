@@ -1,4 +1,5 @@
-// A scan's process_splat_config.json, read for process-splat.sh: the file's
+// A scan's process_splat_config.json, read for process-splat.sh (readConfig)
+// and for splat-mosaic.mjs, which needs the scan's type (readType): the file's
 // shape and types are checked here, whole; each value's own rule (positive,
 // non-negative) is the script's, shared with its flag, and applied to the
 // decimal this returns. Every refusal throws, naming the file; the caller
@@ -11,7 +12,9 @@ const SCALARS = ['footprint_cell', 'cell', 'min_density', 'max_scale', 'scale_ra
 const FLOATERS = ['size', 'opacity', 'min'];
 // The steps a config may skip, in the order they run.
 export const STEPS = ['footprint', 'density', 'size', 'floaters'];
-const KNOWN = ['version', 'note', 'floaters', 'skip', ...SCALARS];
+// What a scan is, for the mosaic (specs/splat-mosaic.md, *Scan types*).
+export const TYPES = ['aerial', 'ground', 'merged'];
+const KNOWN = ['version', 'note', 'type', 'floaters', 'skip', ...SCALARS];
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 // A plain decimal, never 1e-7, which splat-transform and the script's rules
@@ -25,6 +28,19 @@ const plainDecimal = (v) => (v === 0 ? '0' : v.toLocaleString('en-US', { useGrou
 // ['skip', 'density,size', raw], its names in STEPS order (empty when the
 // array is); it is checked whole here, since no flag shares its rule.
 export function readConfig(path) {
+  return check(path).settings;
+}
+
+// The scan's type, for splat-mosaic.mjs: the file is checked whole, as
+// readConfig checks it, and one without a "type" is refused, since the
+// mosaic has no default.
+export function readType(path) {
+  const { config } = check(path);
+  if (!('type' in config)) throw new Error(`${path}: has no "type" (one of ${TYPES.join(', ')}); the mosaic needs every scan's`);
+  return config.type;
+}
+
+function check(path) {
   const refuse = (why) => { throw new Error(`${path}: ${why}`); };
   let text, config;
   try { text = readFileSync(path, 'utf8'); } catch (e) { refuse(`cannot be read (${e.code ?? e.message})`); }
@@ -34,6 +50,9 @@ export function readConfig(path) {
   if (config.version !== VERSION) refuse(`has version ${JSON.stringify(config.version)}; this script reads version ${VERSION}`);
   for (const k of Object.keys(config)) if (!KNOWN.includes(k)) refuse(`unknown key "${k}" (known: ${KNOWN.join(', ')})`);
   if ('note' in config && typeof config.note !== 'string') refuse('"note" must be a string');
+  // Checked here, not by the mosaic alone, so a misspelt type is found when
+  // the scan is cleaned. process-splat.sh does nothing with it.
+  if ('type' in config && !TYPES.includes(config.type)) refuse(`"type" must be one of ${TYPES.join(', ')}, got ${JSON.stringify(config.type)}`);
   const settings = [];
   for (const k of SCALARS) {
     if (!(k in config)) continue;
@@ -60,5 +79,5 @@ export function readConfig(path) {
     if (s.includes('density') && !s.includes('size')) refuse(`"skip" names "density" without "size": the size cut's limit is measured by the density step`);
     settings.push(['skip', STEPS.filter((n) => s.includes(n)).join(','), raw]);
   }
-  return settings;
+  return { config, settings };
 }

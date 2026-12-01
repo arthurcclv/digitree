@@ -1,6 +1,11 @@
 # Spec — `process-splat.sh`: align, then strip outlying, oversized and floating Gaussians
 
-Status: **revision 17, approved 2026-11-06**: a new first
+Status: **revision 18, approved 2026-11-30**: a config may record the
+scan's **`type`** — `aerial`, `ground` or `merged`. The script checks it and
+does nothing with it; it is read by the mosaic (`specs/splat-mosaic.md`
+revision 2), which chooses among merged scans first. See *Per-scan config*
+and *Changes from revision 17*.
+Revision 17, approved 2026-11-06: a new first
 cut, **footprint pruning**, runs right after the align step. It puts every
 Gaussian in a 1 m voxel (`--footprint-cell`), joins occupied voxels that
 touch (26-connected) into groups, and keeps only the Gaussians of the
@@ -130,6 +135,7 @@ so a config with `min_density` alone still takes the default `cell`.
   "scale_ratio": 4,
   "floaters": { "size": 0.05, "opacity": 0.1, "min": 0.004 },
   "skip": ["size"],
+  "type": "ground",
   "note": "why this scan needs its own values"
 }
 ```
@@ -144,6 +150,7 @@ so a config with `min_density` alone still takes the default `cell`.
 | `scale_ratio` | number | no | `--scale-ratio` | > 0 |
 | `floaters` | object | no | `--floaters size,op,min` | exactly the keys `size`, `opacity`, `min`, each a number ≥ 0; passed to `-F` as `size,opacity,min` |
 | `skip` | array | no | — (no flag) | distinct step names, each `footprint`, `density`, `size` or `floaters`; `size` is required whenever `density` is named (*Skipped steps*) |
+| `type` | string | no here; the mosaic requires it | — (no flag) | one of `aerial`, `ground`, `merged`: how the scan was captured. Not used by this script; read by `splat-mosaic.mjs` (`specs/splat-mosaic.md`, *Scan types*) |
 | `note` | string | no | — | read by nobody; says why the scan has a config |
 
 - A value's rule is its flag's: the config is checked the way the flags
@@ -163,6 +170,12 @@ so a config with `min_density` alone still takes the default `cell`.
 - The file is parsed with `node` (already required), not `jq`, so it adds
   no dependency.
 - An empty object with only `version` is valid and changes nothing.
+- `type` is checked whole here, like `skip`: a value other than the three
+  names, a different case (`"Aerial"`) included, is refused, so a misspelt
+  type is found when the scan is cleaned rather than when the mosaic runs.
+  It changes nothing in this script's output or log, and the config's
+  `version` stays `1`: an added optional key, which a file without it
+  still reads as before.
 - The file is one input of the run, like the flags: re-running with the
   same file and flags is idempotent. Changing it changes the output only
   when the scan is processed again.
@@ -630,6 +643,16 @@ middle of a 1 m voxel unless stated:
 The align step's own cases are in `test/splat-align.sh`
 (`specs/splat-align.md`).
 
+Scan type (revision 18), on the main scene:
+
+- `{"version": 1, "type": "aerial"}`, `"ground"` and `"merged"` each give
+  the same output and log as `{"version": 1}`;
+- `"type": "drone"`, `"type": "Aerial"`, `"type": 1` and `"type": null`
+  are each refused, naming the file, leaving the previous output untouched;
+- `readType` returns the type of a file that has one, and refuses, naming
+  the file, one without `type`, a missing file, and a file `readConfig`
+  refuses.
+
 ## Docs
 
 `infra/README.md` (*Cleaning*) and `infra/CLAUDE.md` (the layout block and
@@ -653,6 +676,26 @@ threshold that removes nothing, and why it replaces the aerial rule.
 `splat-table.mjs`; and a third 2026-11-06 entry in `app/ai/DECISIONS.md`
 records why the footprint is the largest 26-connected group by voxels, and
 why it runs first.
+*Cleaning* lists the `type` key; `infra/CLAUDE.md`'s layout block names
+`readType`, and its `data/` rule names the mosaic as the config's second
+reader.
+
+## Changes from revision 17
+
+- New optional config key `type` (`aerial`, `ground`, `merged`), checked
+  by `process-splat-config.mjs` and refused when it is anything else. The
+  script's steps, output and log do not change: the key is for the mosaic
+  (`specs/splat-mosaic.md` revision 2), whose scans must each have one.
+- `process-splat-config.mjs` exports a second reader, `readType(path)`,
+  for the mosaic: the same whole-file check, then the scan's type, or a
+  refusal naming the file when it has none.
+- Tests: a config with each of the three types gives the same output as
+  none; `"type": "drone"`, `"type": "Aerial"`, `"type": 1` and
+  `"type": null` are refused, naming the file, before any step runs.
+- Docs: `infra/README.md` (*Cleaning*) lists the key, and
+  `infra/CLAUDE.md` names `readType` in the layout block's
+  `process-splat-config.mjs` line and the mosaic as the config's second
+  reader in the `data/` rule.
 
 ## Changes from revision 16
 

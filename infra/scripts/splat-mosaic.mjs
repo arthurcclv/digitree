@@ -1,11 +1,13 @@
 // Every cleaned scan, in one frame, cut into 100 m tiles, the best scan per
-// 1 m voxel. The spec is specs/splat-mosaic.md; which scan is best is
+// 1 m voxel, where a voxel column a merged scan reaches takes merged scans
+// only. The spec is specs/splat-mosaic.md; which scan is best is
 // voxel-quality.mjs's, behind the seam in specs/voxel-quality.md.
 //
 //   node scripts/splat-mosaic.mjs        # from infra/
 //
 // Reads every data/3dgs/clean/<scan>.ply and, for its frame, the header of
-// data/3dgs/original/<scan>/point_cloud.ply; never writes either. Writes
+// data/3dgs/original/<scan>/point_cloud.ply, and for its type that folder's
+// process_splat_config.json; never writes any of them. Writes
 // data/3dgs/tiles/<tile>.ply, tiles/mosaic.json and data/3dgs/georef.csv,
 // replacing the previous mosaic whole, or leaving it as it was on a failure.
 import {
@@ -15,8 +17,9 @@ import {
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { georeference, layout } from './ply-header.mjs';
+import { readType } from './process-splat-config.mjs';
 
-const MOSAIC_REVISION = 1;
+const MOSAIC_REVISION = 2;
 const TILE_M = 100;
 const HALF_M = TILE_M / 2;
 const COLUMNS = TILE_M * TILE_M; // 1 m voxel columns in a tile
@@ -93,6 +96,11 @@ async function main() {
   for (const scan of names) {
     if (!existsSync(join(ORIGINAL, scan))) throw new Error(`${scan}: ${join(CLEAN, scan)}.ply has no scan folder in ${ORIGINAL}`);
     const geo = await georeference(ORIGINAL, scan);
+    // Every scan's type, before any splat is read: there is no default.
+    const config = join(ORIGINAL, scan, 'process_splat_config.json');
+    if (!existsSync(config)) throw new Error(`${scan}: has no ${config}, so no type (aerial, ground or merged)`);
+    let type;
+    try { type = readType(config); } catch (e) { throw new Error(`${scan}: ${e.message}`); }
     const path = join(CLEAN, `${scan}.ply`);
     const ply = await layout(path, `${scan}: ${path}`);
     for (const p of PROPS) {
@@ -102,7 +110,7 @@ async function main() {
     if ([...ply.props.keys()].some((p) => p.startsWith('f_rest_'))) {
       throw new Error(`${scan}: ${path} carries spherical harmonics beyond degree 0, which the mosaic does not support`);
     }
-    scans.push({ scan, path, ply, epsg: geo.epsg, offset: geo.offset, kept: 0, voxelsWon: 0 });
+    scans.push({ scan, type, path, ply, epsg: geo.epsg, offset: geo.offset, kept: 0, voxelsWon: 0 });
   }
   const epsgs = [...new Set(scans.map((s) => s.epsg))];
   if (epsgs.length > 1) {
@@ -137,6 +145,8 @@ async function main() {
     splats_dropped: dropped.reduce((a, t) => a + t.splats, 0),
     voxels: report.reduce((a, t) => a + t.voxels, 0),
     contested_voxels: report.reduce((a, t) => a + t.contested_voxels, 0),
+    merged_columns: report.reduce((a, t) => a + t.merged_columns, 0),
+    excluded_voxels: report.reduce((a, t) => a + t.excluded_voxels, 0),
     largest_ground_step_m: steps.length ? Math.max(...steps.map((p) => p.step_m)) : null,
   };
   const mosaic = {
@@ -144,7 +154,7 @@ async function main() {
     quality: { name: quality.name, version: quality.version },
     ground: { bin_m: GROUND_BIN_M, peak_fraction: GROUND_PEAK_FRACTION },
     epsg,
-    scans: scans.map((s) => ({ scan: s.scan, offset: s.offset, splats: s.ply.count, kept: s.kept, voxels_won: s.voxelsWon })),
+    scans: scans.map((s) => ({ scan: s.scan, type: s.type, offset: s.offset, splats: s.ply.count, kept: s.kept, voxels_won: s.voxelsWon })),
     tiles: report,
     dropped_tiles: dropped,
     ground_steps: steps,
@@ -161,8 +171,8 @@ async function main() {
   // 3. Swap.
   swap(keptTiles);
 
-  for (const s of scans) console.log(`    ${s.scan}: ${s.ply.count} splats, ${s.kept} kept (${s.voxelsWon} voxels won)`);
-  console.log(`    ${keptTiles.length} tiles, ${totals.voxels} voxels (${totals.contested_voxels} contested); ${totals.splats_kept} of ${totals.splats_in} splats kept`);
+  for (const s of scans) console.log(`    ${s.scan} (${s.type}): ${s.ply.count} splats, ${s.kept} kept (${s.voxelsWon} voxels won)`);
+  console.log(`    ${keptTiles.length} tiles, ${totals.voxels} voxels (${totals.contested_voxels} contested), ${totals.merged_columns} merged columns (${totals.excluded_voxels} voxels excluded); ${totals.splats_kept} of ${totals.splats_in} splats kept`);
   if (dropped.length) {
     console.log(`    ${dropped.length} tiles under ${MIN_TILE_SPLATS} splats dropped, ${totals.splats_dropped} splats: ${dropped.map((t) => `${t.id} (${t.splats})`).join(', ')}`);
   }
@@ -260,7 +270,7 @@ function flush(w) {
 // writes the tile's .ply into the work directory. Returns its report row.
 function writeTile(t, scans, quality, epsg) {
   const scanIndices = [...t.buckets.keys()].sort((a, b) => a - b); // scan name order
-  const { data, candidates } = scoreTile(t, scanIndices, quality);
+  const { data, candidates, mergedColumns, excluded } = scoreTile(t, scans, scanIndices, quality);
   const { winners, wonBy, contested } = chooseWinners(candidates, quality);
   const { keptBy, total } = countKept(scanIndices, data, winners);
   if (total < MIN_TILE_SPLATS) {
@@ -277,14 +287,20 @@ function writeTile(t, scans, quality, epsg) {
     s.voxelsWon += wonBy.get(si) ?? 0;
     if (wonBy.get(si)) won[s.scan] = wonBy.get(si);
   }
-  console.log(`    ${t.id}: ${total} splats, ${candidates.size} voxels (${contested} contested), ground ${ground.ground_m} m`);
-  return { id: t.id, splats: total, voxels: candidates.size, contested_voxels: contested, won_by: won, ground };
+  console.log(`    ${t.id}: ${total} splats, ${candidates.size} voxels (${contested} contested), ${mergedColumns} merged columns (${excluded} voxels excluded), ground ${ground.ground_m} m`);
+  return {
+    id: t.id, splats: total, voxels: candidates.size, contested_voxels: contested,
+    merged_columns: mergedColumns, excluded_voxels: excluded, won_by: won, ground,
+  };
 }
 
-// Reads the tile's buckets, deleting each once read, and scores every voxel
-// of every scan in it. Returns the records by scan index, and each voxel's
-// candidates, in scan name order.
-function scoreTile(t, scanIndices, quality) {
+// Reads the tile's buckets, deleting each once read, finds its merged columns,
+// and scores every voxel of every candidate scan in it: in a merged column,
+// merged scans only (specs/splat-mosaic.md, *The selection*). Returns the
+// records by scan index; each voxel's candidates, in scan name order; the
+// number of merged columns; and the voxels left empty, held only by
+// non-merged scans in a merged column.
+function scoreTile(t, scans, scanIndices, quality) {
   const data = new Map(); // scan index → { f32, i32, n, keys }
   const candidates = new Map(); // voxel key → [{ si, score }], in scan name order
   for (const si of scanIndices) {
@@ -297,13 +313,26 @@ function scoreTile(t, scanIndices, quality) {
     const keys = new Float64Array(n);
     for (let k = 0; k < n; k++) keys[k] = i32[k * REC_WORDS + H_AT] * COLUMNS + i32[k * REC_WORDS + COL_AT];
     data.set(si, { f32, i32, n, keys });
-    for (const [key, score] of scoreVoxels(f32, i32, keys, n, quality)) {
+  }
+  const merged = new Set(); // tile columns holding a merged scan's splat
+  for (const si of scanIndices) {
+    if (scans[si].type !== 'merged') continue;
+    const { i32, n } = data.get(si);
+    for (let k = 0; k < n; k++) merged.add(i32[k * REC_WORDS + COL_AT]);
+  }
+  const shut = new Set(); // keys of non-merged voxels in a merged column
+  for (const si of scanIndices) {
+    const { f32, i32, keys, n } = data.get(si);
+    const barred = scans[si].type === 'merged' || merged.size === 0 ? null : merged;
+    for (const [key, score] of scoreVoxels(f32, i32, keys, n, quality, barred, shut)) {
       let c = candidates.get(key);
       if (!c) candidates.set(key, (c = []));
       c.push({ si, score });
     }
   }
-  return { data, candidates };
+  let excluded = 0;
+  for (const key of shut) if (!candidates.has(key)) excluded++;
+  return { data, candidates, mergedColumns: merged.size, excluded };
 }
 
 // Each voxel's scan, by the quality module's choice.
@@ -444,8 +473,9 @@ function mm(v) {
 }
 
 // One scan's splats in one tile, grouped by voxel and scored there. Yields
-// [voxel key, score].
-function* scoreVoxels(f32, i32, keys, n, quality) {
+// [voxel key, score]. A voxel whose column is in `barred` is not scored or
+// yielded, and its key goes into `shut`: the scan is no candidate there.
+function* scoreVoxels(f32, i32, keys, n, quality, barred, shut) {
   // Group by key: slots in first-seen order, then a counting sort.
   const slotOfKey = new Map();
   const slotOfSplat = new Int32Array(n);
@@ -466,6 +496,7 @@ function* scoreVoxels(f32, i32, keys, n, quality) {
   // properties after x y z, in VOXEL_COPIES's order.
   let cap = 0, fields, copies;
   for (const [key, slot] of slotOfKey) {
+    if (barred && barred.has(i32[byVoxel[start[slot]] * REC_WORDS + COL_AT])) { shut.add(key); continue; }
     const count = counts[slot];
     if (count > cap) {
       cap = Math.max(count, cap * 2, 64);

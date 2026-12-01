@@ -65,7 +65,8 @@ scripts/             the splat tools, each an explicit step load.sh never runs:
   process-splat-config.mjs
                      process-splat.sh's reader of that config: its shape
                      and types; each value's rule stays the script's, shared
-                     with its flag
+                     with its flag; readType, the scan's `type` (aerial,
+                     ground, merged), for the mosaic
   splat-align.mjs    process-splat.sh's align step: RTK + lidar -> one rigid
                      correction, in the PLY's own frame
   scanners/          what each scanner delivers, one module per scanner, found
@@ -81,7 +82,8 @@ scripts/             the splat tools, each an explicit step load.sh never runs:
                      of a whole capture through splat-transform's library,
                      and their voxel grid (its keys, and the way back to x/y/z)
   splat-mosaic.mjs   every clean/<scan>.ply -> one UTM frame -> 100 m tiles,
-                     the best scan per 1 m voxel -> tiles/<tile>.ply,
+                     the best scan per 1 m voxel, merged scans only in a
+                     column one reaches -> tiles/<tile>.ply,
                      tiles/mosaic.json, georef.csv
   voxel-quality.mjs  the mosaic's per-voxel choice, behind its own seam
                      (name, version, score, choose)
@@ -175,7 +177,8 @@ right way to start over.
     read-only like the extracts (`specs/process-splat.md`) — but for one
     file an operator may add to a scan's folder: its
     `process_splat_config.json`, that scan's cut settings, which
-    `process-splat.sh` reads and no tool writes. A scan that needs other
+    `process-splat.sh` reads (and the mosaic, for its `type`) and no tool
+    writes. A scan that needs other
     settings records them there, not in a command line;
   - `data/3dgs/tiles/` and `data/3dgs/georef.csv` are `splat-mosaic.mjs`'s,
     rewritten whole from every `clean/<scan>.ply` (`specs/splat-mosaic.md`);
@@ -215,8 +218,10 @@ right way to start over.
 - **The mosaic reads PLY itself, never through splat-transform**, so the
   negation above never reaches it. Its tiles are fixed to the UTM grid, not
   to the data, and a run is byte-identical for the same clean scans. Which
-  scan wins a voxel is `voxel-quality.mjs`'s alone: a change to its method
-  or a constant raises its `version` and revises
+  scan wins a voxel is `voxel-quality.mjs`'s alone, among the candidates
+  the mosaic gives it: in a column a merged scan reaches, merged scans only
+  (each scan's `type` is its config's, required, never defaulted). A change
+  to its method or a constant raises its `version` and revises
   `specs/voxel-quality.md`, and the mosaic must not learn how it works.
   `SPLATS_QUALITY_MODULE` swaps it, for tests and experiments only.
 

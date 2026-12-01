@@ -56,9 +56,11 @@ export function choose(scores) {
 EOF
 
 # mk_scan <root> <scan> <epsg> <offsetx> <offsety> <offsetz> <splats JSON> [props JSON]
+# The scan's process_splat_config.json gives it type $TYPE, ground by default.
 mk_scan() {
   local root=$1 scan=$2 epsg=$3 ox=$4 oy=$5 oz=$6 splats=$7 props=${8:-null}
   mkdir -p "$root/original/$scan" "$root/clean"
+  echo "{\"version\": 1, \"type\": \"${TYPE:-ground}\"}" > "$root/original/$scan/process_splat_config.json"
   echo "{\"comments\": {\"epsg\": \"$epsg\", \"offsetx\": \"$ox\", \"offsety\": \"$oy\", \"offsetz\": \"$oz\"}, \"splats\": []}" \
     | node test/splat-mosaic-scene.mjs -- "$root/original/$scan/point_cloud.ply"
   echo "{\"props\": $props, \"splats\": $splats}" | node test/splat-mosaic-scene.mjs -- "$root/clean/$scan.ply"
@@ -129,9 +131,9 @@ expect "georef.csv: one row per tile, by id, at their centres, OFFSETZ 0 and the
 32651-352600-2770000,32651-352600-2770000.ply,32651,352650,2770050,0,27.75
 32651-352700-2770000,32651-352700-2770000.ply,32651,352750,2770050,0,27.75"
 expect "the tile header: the frame, the method and the 14 properties" "$(tile_read "$T0" 'r.header.join("|")')" \
-  "ply|format binary_little_endian 1.0|element vertex 8|comment epsg 32651|comment offsetx 352650|comment offsety 2770050|comment offsetz 0|comment mosaic splat-mosaic revision 1, quality stub v7|property float x|property float y|property float z|property float f_dc_0|property float f_dc_1|property float f_dc_2|property float opacity|property float scale_0|property float scale_1|property float scale_2|property float rot_0|property float rot_1|property float rot_2|property float rot_3|end_header"
-expect_contains "reports each scan" "$out" "A: 9 splats, 7 kept"
-expect_contains "  and the totals" "$out" "2 tiles, 8 voxels (4 contested); 9 of 15 splats kept"
+  "ply|format binary_little_endian 1.0|element vertex 8|comment epsg 32651|comment offsetx 352650|comment offsety 2770050|comment offsetz 0|comment mosaic splat-mosaic revision 2, quality stub v7|property float x|property float y|property float z|property float f_dc_0|property float f_dc_1|property float f_dc_2|property float opacity|property float scale_0|property float scale_1|property float scale_2|property float rot_0|property float rot_1|property float rot_2|property float rot_3|end_header"
+expect_contains "reports each scan and its type" "$out" "A (ground): 9 splats, 7 kept"
+expect_contains "  and the totals" "$out" "2 tiles, 8 voxels (4 contested), 0 merged columns (0 voxels excluded); 9 of 15 splats kept"
 
 case_ "the common frame"
 expect "a1 lands in the tile's frame: (1.25, 2.5) from its centre, at its ellipsoidal height 27.75" \
@@ -161,7 +163,7 @@ expect "order: A's splats in file order, then B's" \
 case_ "mosaic.json"
 m() { node -e 'const m = require(process.argv[1]); console.log(eval(process.argv[2]))' "$R/tiles/mosaic.json" "$1"; }
 expect "names the method, the ground's constants, and no datum" \
-  "$(m '[m.revision, m.quality.name, m.quality.version, m.ground.bin_m, m.ground.peak_fraction, m.epsg, "datum_m" in m].join(" ")')" "1 stub 7 0.1 0.2 32651 false"
+  "$(m '[m.revision, m.quality.name, m.quality.version, m.ground.bin_m, m.ground.peak_fraction, m.epsg, "datum_m" in m].join(" ")')" "2 stub 7 0.1 0.2 32651 false"
 expect "per scan: splats, kept, voxels won" "$(m 'm.scans.map(s => [s.scan, s.splats, s.kept, s.voxels_won].join(":")).join(" ")')" "A:9:7:6 B:6:2:2"
 expect "per tile: splats, voxels, contested, won by" \
   "$(m 'm.tiles.map(t => [t.id, t.splats, t.voxels, t.contested_voxels, JSON.stringify(t.won_by)].join(":")).join(" ")')" \
@@ -174,6 +176,58 @@ expect "the step between the two neighbours, and the largest" \
   '[{"tiles":["32651-352600-2770000","32651-352700-2770000"],"step_m":0}] 0'
 expect "  and the counts add up" \
   "$(m '[m.totals.splats_in, m.totals.splats_kept, m.tiles.reduce((a, t) => a + t.splats, 0), m.scans.reduce((a, s) => a + s.kept, 0)].join(" ")')" "15 9 9 9"
+
+# One tile, three scans at one offset (352650, 2770050, 0), so H is z. The
+# stub prefers the aerial scan (f_dc_0 0.9) to the ground one (0.5) to the
+# merged one (0.1) everywhere: only the types keep the merged scan's splats.
+#
+#   C1  column (0, 0): merged and aerial share voxel h 1, merged's alone as
+#       a candidate; aerial alone at h 5 above and ground alone at h −3
+#       below are excluded
+#   C2  column (2, 0), no merged splat: aerial beats ground at h 1; ground
+#       alone at h 3 keeps it
+#   C3  column (4, 0): merged only at h 20, so the aerial splat at h 1 is
+#       excluded
+case_ "scan types"
+RT=$work/types
+TYPE=merged mk_scan "$RT" M 32651 352650 2770050 0 '[{"x": 0.5, "y": 0.5, "z": 1.5, "dc0": 0.1}, {"x": 4.5, "y": 0.5, "z": 20.5, "dc0": 0.1}]'
+TYPE=aerial mk_scan "$RT" A 32651 352650 2770050 0 '[{"x": 0.5, "y": 0.5, "z": 1.5, "dc0": 0.9}, {"x": 0.5, "y": 0.5, "z": 5.5, "dc0": 0.9},
+  {"x": 2.5, "y": 0.5, "z": 1.5, "dc0": 0.9}, {"x": 4.5, "y": 0.5, "z": 1.5, "dc0": 0.9}]'
+TYPE=ground mk_scan "$RT" G 32651 352650 2770050 0 '[{"x": 0.5, "y": 0.5, "z": -2.5, "dc0": 0.5}, {"x": 2.5, "y": 0.5, "z": 1.5, "dc0": 0.5},
+  {"x": 2.5, "y": 0.5, "z": 3.5, "dc0": 0.5}]'
+out=$(mosaic "$RT") || { echo "$out"; echo "the mosaic failed unexpectedly" >&2; exit 1; }
+TT=$RT/tiles/32651-352600-2770000.ply
+kept() { tile_read "$TT" "r.splats.filter(s => $1).map(s => s.f_dc_0.toFixed(1) + '@' + s.z).join(' ')"; }
+expect "C1: the merged scan keeps the voxel it shares with the preferred aerial scan" "$(kept 's.x === 0.5 && s.z === 1.5')" "0.1@1.5"
+expect "  the aerial-only voxel above it is empty" "$(kept 's.x === 0.5 && s.z === 5.5')" ""
+expect "  and so is the ground-only voxel below it" "$(kept 's.x === 0.5 && s.z === -2.5')" ""
+expect "C2, no merged splat: aerial beats ground as the stub says; ground alone keeps its voxel" "$(kept 's.x === 2.5')" "0.9@1.5 0.5@3.5"
+expect "C3: a merged splat high in the column bars the aerial one low in it" "$(kept 's.x === 4.5')" "0.1@20.5"
+mt() { node -e 'const m = require(process.argv[1]); console.log(eval(process.argv[2]))' "$RT/tiles/mosaic.json" "$1"; }
+expect "mosaic.json: each scan's type, kept and voxels won" \
+  "$(mt 'm.scans.map(s => [s.scan, s.type, s.kept, s.voxels_won].join(":")).join(" ")')" "A:aerial:1:1 G:ground:1:1 M:merged:2:2"
+expect "  the tile's voxels, contested, merged columns and excluded voxels" \
+  "$(mt 'const t = m.tiles[0]; [t.voxels, t.contested_voxels, t.merged_columns, t.excluded_voxels].join(" ")')" "4 1 2 3"
+expect "  the totals carry them too" "$(mt '[m.totals.merged_columns, m.totals.excluded_voxels].join(" ")')" "2 3"
+expect "  and the counts add up: 9 in, 4 kept, none in dropped tiles" \
+  "$(mt '[m.totals.splats_in, m.totals.splats_kept, m.totals.splats_dropped, m.scans.reduce((a, s) => a + s.kept, 0)].join(" ")')" "9 4 0 4"
+expect_contains "  and the run says so" "$out" "M (merged): 2 splats, 2 kept"
+# keeps_previous <label> <needle>: the next run on $RT fails naming <needle>
+# and leaves the mosaic above byte for byte; G's config is restored after.
+before=$(sums "$RT/tiles"; cat "$RT/georef.csv")
+GC=$RT/original/G/process_splat_config.json
+keeps_previous() {
+  local label=$1 needle=$2
+  if out=$(mosaic "$RT"); then bad "$label" "the mosaic succeeded"; else expect_contains "$label" "$out" "$needle"; fi
+  expect "  and leaves the previous mosaic" "$(sums "$RT/tiles"; cat "$RT/georef.csv")" "$before"
+  echo '{"version": 1, "type": "ground"}' > "$GC"
+}
+echo '{"version": 1}' > "$GC"
+keeps_previous "a scan losing its type fails the next run" "G: $GC: has no \"type\""
+rm "$GC"
+keeps_previous "a scan losing its process_splat_config.json fails the next run" "G: has no $GC, so no type"
+echo '{"version": 1, "type": "drone"}' > "$GC"
+keeps_previous "a scan whose type becomes \"drone\" fails the next run" "\"type\" must be one of aerial, ground, merged, got \"drone\""
 
 case_ "determinism"
 before=$(sums "$R/tiles"; shasum -a 256 "$R/georef.csv" | cut -d' ' -f1)
@@ -256,7 +310,7 @@ done
 
 case_ "the real quality module"
 out=$(mosaic "$R" SPLATS_QUALITY_MODULE=) || { echo "$out"; echo "the mosaic with the real module failed" >&2; exit 1; }
-expect "runs, and the tile names it" "$(tile_read "$T0" 'r.comments.mosaic')" "splat-mosaic revision 1, quality coverage-sharpness v1"
+expect "runs, and the tile names it" "$(tile_read "$T0" 'r.comments.mosaic')" "splat-mosaic revision 2, quality coverage-sharpness v1"
 
 case_ "replacing the mosaic"
 mosaic "$R" > /dev/null
@@ -326,6 +380,12 @@ X=$work/noprop; mk_scan "$X" A 32651 352650 2770050 27 '[{"x": 0, "y": 0, "z": 0
 rejects "a layout without rot_3" "$X" "has no property rot_3"
 X=$work/sh; mk_scan "$X" A 32651 352650 2770050 27 '[{"x": 0, "y": 0, "z": 0}]' '["x","y","z","f_dc_0","f_dc_1","f_dc_2","f_rest_0","opacity","scale_0","scale_1","scale_2","rot_0","rot_1","rot_2","rot_3"]'
 rejects "spherical harmonics beyond degree 0" "$X" "carries spherical harmonics beyond degree 0"
+X=$work/noconfig; mk_scan "$X" A 32651 352650 2770050 27 '[{"x": 0, "y": 0, "z": 0}]'; rm "$X/original/A/process_splat_config.json"
+rejects "a scan without a process_splat_config.json" "$X" "A: has no $X/original/A/process_splat_config.json, so no type"
+X=$work/notype; mk_scan "$X" A 32651 352650 2770050 27 '[{"x": 0, "y": 0, "z": 0}]'; echo '{"version": 1, "note": "n"}' > "$X/original/A/process_splat_config.json"
+rejects "a config without a type" "$X" "A: $X/original/A/process_splat_config.json: has no \"type\""
+X=$work/badtype; TYPE=drone mk_scan "$X" A 32651 352650 2770050 27 '[{"x": 0, "y": 0, "z": 0}]'
+rejects "a type that is not aerial, ground or merged" "$X" "\"type\" must be one of aerial, ground, merged, got \"drone\""
 X=$work/empty; mkdir -p "$X/clean"
 rejects "no clean scans" "$X" "no cleaned scans in $X/clean"
 
