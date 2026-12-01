@@ -295,6 +295,9 @@ expect_query "  heading 0.99450° within 0.001°"   "SELECT abs(heading_deg - 0.
 expect_query "  scale 1.0000640 within 1e-5"      "SELECT abs(scale - 1.0000640) < 1e-5 FROM splats WHERE splat_id='FOUR'" t
 expect_query "  trims stray spaces"               "SELECT file||' '||ground_z FROM splats WHERE splat_id='FOUR'" "four.ply 0"
 expect_query "records the file's size"           "SELECT bytes FROM splats WHERE splat_id='SYN'" 36
+expect_query "records its scans, in the CSV's order" "SELECT scans FROM splats WHERE splat_id='SYN'" "A;B"
+expect_query "  each name trimmed"                "SELECT scans FROM splats WHERE splat_id='FOUR'" "A;B"
+expect_contains "  and reports them"              "$out" "A;B"
 
 case_ "re-running the splat loader"
 out=$(load_georef georef-ok.csv) || { echo "$out"; echo "the second splat load failed" >&2; exit 1; }
@@ -309,6 +312,7 @@ expect_query "ground_z = GROUNDZ − OFFSETZ, each on its own" \
   "SELECT string_agg(splat_id||'='||round(ground_z::numeric, 6), ' ' ORDER BY splat_id) FROM splats" \
   "HIGH=-1.600000 LEVEL=0.000000 TILE=24.987310"
 expect_query "  a tile's, exactly its GROUNDZ"    "SELECT ground_z = 24.98731 FROM splats WHERE splat_id='TILE'" t
+expect_query "an empty SCANS loads as ''"         "SELECT bool_and(scans = '') FROM splats" t
 expect_contains "  reports the grounds"           "$out" "splats: grounds"
 # The report's rows, spaces squeezed: splat_id | offsetz | groundz | ground_z.
 printed=$(printf '%s\n' "$out" | tr -d '\r' | tr -s ' ' | sed 's/^ //; s/ $//' | grep -E '^(HIGH|LEVEL|TILE)( \| [^|]*){3}$' | tr '\n' ';')
@@ -335,6 +339,11 @@ georef_rejects "an empty SplatID"            georef-empty-id.csv     "line 2: Sp
 georef_rejects "an offset that is not a number" georef-not-a-number.csv "line 2 (SYN): OFFSETX 'N/A' is not a number"
 georef_rejects "a GROUNDZ that is not a number" georef-groundz-not-a-number.csv "line 2 (SYN): GROUNDZ 'ground' is not a number"
 georef_rejects "the header without GROUNDZ"  georef-no-groundz.csv   "could not be loaded"
+georef_rejects "the header without SCANS"    georef-no-scans.csv     "could not be loaded"
+georef_rejects "  naming the header it needs" georef-no-scans.csv    "HINT:  The header must be exactly: SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ,SCANS"
+georef_rejects "a SCANS with an empty name"  georef-scans-empty-name.csv "line 2 (SYN): SCANS 'A;;B' has an empty name"
+georef_rejects "a SCANS ending in ';'"       georef-scans-trailing.csv   "line 2 (SYN): SCANS 'A;' has an empty name"
+georef_rejects "a SCANS naming a scan twice" georef-scans-dup.csv        "line 2 (SYN): SCANS 'A; B ;A' names A twice"
 georef_rejects "a CRS that is not UTM"       georef-not-utm.csv      "line 2 (SYN): EPSG '3826' is not WGS 84 / UTM"
 georef_rejects "a file that is not there"    georef-missing-file.csv "File 'absent.ply' is not in"
 georef_rejects "a directory, not a file"     georef-directory.csv    "File 'folder.ply' is not in"
@@ -347,7 +356,7 @@ georef_rejects "a SplatID on two rows"       georef-dup.csv          "SYN appear
 georef_rejects "an empty File"               georef-empty-file.csv   "line 2 (SYN): File is empty"
 georef_rejects "a File that is a path"       georef-path.csv         "line 2 (SYN): File '../tiles/syn.ply' must be a bare file name"
 georef_rejects "a File on two rows"          georef-shared-file.csv  "syn.ply is used by 2 captures (SYN, OTHER)"
-georef_rejects "  with the row's shape as a hint" georef-shared-file.csv "HINT:  Each row is one capture: SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ"
+georef_rejects "  with the row's shape as a hint" georef-shared-file.csv "HINT:  Each row is one capture: SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ,SCANS"
 georef_rejects "a capture with no LoD built" georef-no-lod.csv       "NOLOD: its LoD nolod-lod.rad is not in /test/fixtures/splats/lod (run ./scripts/build-lod.sh nolod)"
 
 # splat-mosaic.mjs's output, through the real loader: two scans whose
@@ -358,6 +367,7 @@ case_ "the mosaic's georef.csv"
 mz=$(mktemp -d)
 mz_scan() {
   mkdir -p "$mz/original/$1" "$mz/clean"
+  echo '{"version": 1, "type": "ground"}' > "$mz/original/$1/process_splat_config.json"
   echo "{\"comments\": {\"epsg\": \"32651\", \"offsetx\": \"$2\", \"offsety\": \"$3\", \"offsetz\": \"$4\"}, \"splats\": []}" \
     | node test/splat-mosaic-scene.mjs -- "$mz/original/$1/point_cloud.ply"
   echo "{\"splats\": $5}" | node test/splat-mosaic-scene.mjs -- "$mz/clean/$1.ply"
@@ -375,6 +385,12 @@ read -r lng0 lat0 lng1 lat1 < <(node --input-type=module -e '
   const a = utmInverse(352650, 2770050, 51, true), b = utmInverse(352750, 2770050, 51, true);
   console.log([a[1], a[0], b[1], b[0]].join(" ")); // utmInverse gives [lat, lon]')
 grounds=$(tail -n +2 "$mz/georef.csv" | cut -d, -f7 | paste -sd, -)
+mz_scans=$(tail -n +2 "$mz/georef.csv" | cut -d, -f8 | paste -sd, -)
+# Each tile's won_by keys, by name: the set SCANS must name, in any order.
+mz_won=$(node -e '
+  const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+  console.log([...m.tiles].sort((a, b) => (a.id < b.id ? -1 : 1)).map((t) => Object.keys(t.won_by).sort().join(";")).join(","));
+' "$mz/tiles/mosaic.json")
 rm -rf "$mz"
 out=$(docker compose exec -T db psql -q -v ON_ERROR_STOP=1 -U taipei -d "$DB" \
   -v splats_georef=/tmp/mz.csv -v splats_dir=/tmp/mz-tiles -v splats_lod_dir=/tmp/mz-lod -f /sql/04_splats.sql 2>&1) \
@@ -389,6 +405,11 @@ expect_query "  each at its centre, within 1 mm" \
 expect "  the mosaic's GROUNDZ"                    "$grounds" "27,28"
 expect_query "  each with ground_z its GROUNDZ"  "SELECT string_agg(ground_z::text, ',' ORDER BY splat_id) FROM splats" "$grounds"
 expect_query "  facing grid north"               "SELECT bool_and(abs(heading_deg - 359.38) < 0.01) FROM splats" t
+# Tile 352600: A and B win one voxel each, so the tie goes by name; tile
+# 352700: A alone.
+expect "  the mosaic's SCANS"                      "$mz_scans" "A;B,A"
+expect_query "  each with its scans"             "SELECT string_agg(scans, ',' ORDER BY splat_id) FROM splats" "$mz_scans"
+expect_query "  which are its won_by's scans"   "SELECT string_agg(w.s, ',' ORDER BY splat_id) FROM splats, LATERAL (SELECT string_agg(n, ';' ORDER BY n) AS s FROM unnest(string_to_array(scans, ';')) AS n) w" "$mz_won"
 
 docker compose exec -T db psql -q -U taipei -d taipei -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)" > /dev/null
 

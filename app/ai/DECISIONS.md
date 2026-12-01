@@ -6,6 +6,41 @@ new entry — the old one stays, marked superseded.
 
 ---
 
+## 2026-12-01 — A clicked tile names its scans; infra publishes them
+
+**Decision.**
+- **A click on the map, with the splats on, names the tile under it and
+  the scans it was built from** in the Gaussian splats panel. The splat
+  mount gains `probe(lng, lat)`, synchronous, tested against the captures
+  the layer already knows (splat spec revision 19, *Picking a tile*).
+- **infra publishes the scan list**: `georef.csv` gains `SCANS` (the
+  tile's `won_by` keys, most voxels first, ties by name), the `splats`
+  table a `scans` text column, Martin a `scans` property; `splatOf` reads
+  it (`splat-mosaic.md` revision 3). `mosaic.json` stays a report, not a
+  published interface.
+- **The pick is a ground-point test**: the click's `lngLat` against each
+  capture's `captureSizeM` square, turned and scaled as infra placed it.
+  `captureSizeM` (100) is a descriptor field, a dataset fact.
+  The inverse lives beside the forward: `captureLocal` in `frame.ts`
+  undoes `placeCapture`, so the pick and the drawing cannot disagree, and
+  the edge tie-break measures true metres.
+- **`useMapEngine` takes its callbacks as one object**
+  (`MapEngineCallbacks`), not positionally: the splat probe was the
+  fourth, and a fifth would only lengthen the list.
+- The loader requires the new eight-column header; a `georef.csv` from
+  before needs the mosaic re-run (its tiles come out byte-identical).
+
+**Rules out.** The app reading `/3dgs/mosaic.json` (a second reading of
+the dataset, and nothing for a hand-written `georef.csv`); picking the
+splat under the cursor (a GPU or ray pick against Spark): on a pitched
+view a click on a tall surface names the tile under the ground point
+behind it.
+
+**Revisit if** captures stop being squares of one size, or if clicking
+tall surfaces needs to name the tile they belong to.
+
+---
+
 ## 2026-11-30 — A scan has a type, and merged scans win whole voxel columns
 
 **Decision.**

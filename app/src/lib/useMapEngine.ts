@@ -32,7 +32,7 @@ import {
   type AoState,
   type ShadedExtrusion,
 } from "../layers/ambient-occlusion";
-import { mountSplat, type SplatMount, type SplatSettings, type SplatStatus } from "../layers/splat";
+import { mountSplat, type SplatMount, type SplatProbe, type SplatSettings, type SplatStatus } from "../layers/splat";
 import { createGraph } from "./dag";
 import { exportFrame, rootLayer, sceneZip, type UsdPackage } from "./usd";
 import { sceneParticipants, type SceneParticipant } from "./sceneExport";
@@ -73,6 +73,14 @@ export interface Camera {
   bearing: number;
 }
 
+/** What the engine reports back to the app: the probe clicks and the tree pick. */
+export interface MapEngineCallbacks {
+  onProbe: (result: ProbeResult) => void;
+  onTemperatureProbe: (result: PetProbe) => void;
+  onTreePick: (tree: TreeFeature | null) => void;
+  onSplatProbe: (result: SplatProbe | null) => void;
+}
+
 export function useMapEngine(
   basemap: Basemap,
   settings: BuildingSettings,
@@ -81,9 +89,7 @@ export function useMapEngine(
   aoSettings: AmbientOcclusionSettings,
   temperatureSettings: TemperatureSettings,
   splatSettings: SplatSettings,
-  onProbe: (result: ProbeResult) => void,
-  onTemperatureProbe: (result: PetProbe) => void,
-  onTreePick: (tree: TreeFeature | null) => void,
+  callbacks: MapEngineCallbacks,
 ) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -93,12 +99,9 @@ export function useMapEngine(
   // and still be called from the `style.load` handler, registered once.
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
-  const onProbeRef = useRef(onProbe);
-  onProbeRef.current = onProbe;
-  const onTemperatureProbeRef = useRef(onTemperatureProbe);
-  onTemperatureProbeRef.current = onTemperatureProbe;
-  const onTreePickRef = useRef(onTreePick);
-  onTreePickRef.current = onTreePick;
+  // Read at call time, so the host's handlers, registered once, see the latest.
+  const callbacksRef = useRef(callbacks);
+  callbacksRef.current = callbacks;
   // The tree card's anchor: one popup at the picked tree's base. Its content is
   // the app's, rendered into `treeCardElement` through a portal.
   const [treeCardElement] = useState(() => document.createElement("div"));
@@ -107,6 +110,8 @@ export function useMapEngine(
   sunlightVisibleRef.current = sunlightSettings.visible;
   const temperatureVisibleRef = useRef(temperatureSettings.visible);
   temperatureVisibleRef.current = temperatureSettings.visible;
+  const splatVisibleRef = useRef(splatSettings.visible);
+  splatVisibleRef.current = splatSettings.visible;
   // What the USD export reads at the moment it runs.
   const basemapRef = useRef(basemap);
   basemapRef.current = basemap;
@@ -149,7 +154,7 @@ export function useMapEngine(
   const closeTreeCard = useCallback(() => {
     treePopupRef.current?.remove();
     mountsRef.current?.tree.select(null);
-    onTreePickRef.current(null);
+    callbacksRef.current.onTreePick(null);
   }, []);
 
   /** Push the current GeoLibre layer list at the map and re-anchor it. */
@@ -279,15 +284,16 @@ export function useMapEngine(
           offset: 14,
         }).setDOMContent(treeCardElement);
         treePopupRef.current.setLngLat([picked.lng, picked.lat]).addTo(map);
-        onTreePickRef.current(picked);
+        callbacksRef.current.onTreePick(picked);
       } else {
         closeTreeCard();
       }
       const { lng, lat } = e.lngLat;
-      if (sunlightVisibleRef.current) mounts.sunlight.probe(lng, lat).then((r) => onProbeRef.current(r));
+      if (sunlightVisibleRef.current) mounts.sunlight.probe(lng, lat).then((r) => callbacksRef.current.onProbe(r));
       if (temperatureVisibleRef.current) {
-        mounts.temperature.probe(lng, lat).then((r) => onTemperatureProbeRef.current(r));
+        mounts.temperature.probe(lng, lat).then((r) => callbacksRef.current.onTemperatureProbe(r));
       }
+      if (splatVisibleRef.current) callbacksRef.current.onSplatProbe(mounts.splat.probe(lng, lat));
     };
 
     map.on("style.load", onStyleLoad);

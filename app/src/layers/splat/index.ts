@@ -9,7 +9,7 @@ export { mountSplat, type SplatMount } from "./mount";
 
 /** Where the captures are (the host's descriptor) and the one reading of one. See *`SplatSource`*. */
 export { splatOf, type Splat, type SplatSource } from "./schema";
-export type { SplatStatus } from "./state";
+export type { SplatProbe, SplatStatus } from "./state";
 
 export interface SplatSettings {
   /** All captures, shown and hidden together. */

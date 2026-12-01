@@ -4,6 +4,7 @@ import {
   type MercatorPoint,
   type TileSource,
 } from "../../lib/tiles";
+import { captureLocal } from "./frame";
 
 /**
  * Where the captures are: the host's descriptor (`src/sources.ts`). The layer
@@ -29,6 +30,11 @@ export interface SplatSource {
    * `snapToGround` is off. A dataset fact; see *The shared ground*.
    */
   sharedGroundZ: number;
+  /**
+   * A capture's square, in its own units, about its origin along its local
+   * axes: what a click is tested against (`captureAt`). A dataset fact.
+   */
+  captureSizeM: number;
 }
 
 /** One capture, a tile of infra's mosaic, as infra placed it from its georeference. */
@@ -44,6 +50,8 @@ export interface Splat {
   /** Capture units to metres. */
   scale: number;
   bytes: number;
+  /** The scans it was built from, most voxels won first; `[]` when unknown. */
+  scans: string[];
 }
 
 /** The `splats` table's published property names (`infra/martin.yaml`). */
@@ -56,6 +64,7 @@ export const SPLAT_PROPS = {
   scale: "scale",
   lng: "lng",
   lat: "lat",
+  scans: "scans",
 } as const;
 
 /** Web Mercator's latitude limit, where the map stops. */
@@ -80,11 +89,48 @@ export function splatOf(props: Record<string, unknown>): Splat | null {
   const scale = props[SPLAT_PROPS.scale];
   const lng = props[SPLAT_PROPS.lng];
   const lat = props[SPLAT_PROPS.lat];
+  const scans = scansOf(props[SPLAT_PROPS.scans]);
+  if (scans === null) return null;
   if (typeof id !== "string" || id === "") return null;
   if (typeof file !== "string" || file === "" || file.includes("/")) return null;
   if (!finite(bytes) || !finite(groundZ) || !finite(headingDeg) || !finite(scale) || scale <= 0) return null;
   if (!finite(lng) || !finite(lat) || Math.abs(lng) > 180 || Math.abs(lat) > MAX_LAT) return null;
-  return { id, file, lngLat: [lng, lat], groundZ, headingDeg, scale, bytes };
+  return { id, file, lngLat: [lng, lat], groundZ, headingDeg, scale, bytes, scans };
+}
+
+/**
+ * The `scans` property: `;`-separated names, each trimmed; `""` is none. An
+ * empty name or a name twice is invalid, as the loader holds it.
+ */
+function scansOf(v: unknown): string[] | null {
+  if (typeof v !== "string") return null;
+  if (v.trim() === "") return [];
+  const names = v.split(";").map((n) => n.trim());
+  return names.includes("") || new Set(names).size !== names.length ? null : names;
+}
+
+/**
+ * The capture whose square holds a point, or `null`. The point is moved into
+ * each capture's own units by `captureLocal` (`frame.ts`), the placement's
+ * inverse beside the placement. On a shared edge the origin nearer in true
+ * metres wins, then the id. See *Picking a tile* in `specs/spec.md`.
+ */
+export function captureAt<S extends Pick<Splat, "id" | "lngLat" | "headingDeg" | "scale">>(
+  splats: Iterable<S>,
+  lng: number,
+  lat: number,
+  sizeM: number,
+): S | null {
+  const half = sizeM / 2;
+  let best: { splat: S; dist: number } | null = null;
+  for (const s of splats) {
+    const [x, y] = captureLocal(s, lng, lat);
+    if (Math.abs(x) > half || Math.abs(y) > half) continue;
+    // The turn keeps lengths and the scale is uniform: true metres.
+    const dist = Math.hypot(x, y) * s.scale;
+    if (!best || dist < best.dist || (dist === best.dist && s.id < best.splat.id)) best = { splat: s, dist };
+  }
+  return best?.splat ?? null;
 }
 
 /**

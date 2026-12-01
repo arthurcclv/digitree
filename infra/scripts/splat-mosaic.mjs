@@ -92,6 +92,15 @@ async function main() {
     : [];
   if (names.length === 0) throw new Error(`no cleaned scans in ${CLEAN} (run ./scripts/process-splat.sh <scan> first)`);
 
+  // georef.csv's SCANS lists scan names ';'-separated and unquoted
+  // (specs/splat-mosaic.md, *Output contract*): refuse a name that could not
+  // round-trip, every one before any scan is opened.
+  for (const scan of names) {
+    if (/[;,"\r\n]/.test(scan) || scan.trim() !== scan) {
+      throw new Error(`${scan}: a scan name may not hold ';', ',', '"', a line break, or leading or trailing space (georef.csv's SCANS lists it)`);
+    }
+  }
+
   const scans = [];
   for (const scan of names) {
     if (!existsSync(join(ORIGINAL, scan))) throw new Error(`${scan}: ${join(CLEAN, scan)}.ply has no scan folder in ${ORIGINAL}`);
@@ -163,10 +172,10 @@ async function main() {
   writeFileSync(join(work, 'mosaic.json'), `${JSON.stringify(mosaic, null, 2)}\n`);
   // georef.csv is staged beside its destination, so that every rename of the
   // swap stays on one filesystem.
-  const rows = keptTiles.map((t, k) => [t.id, `${t.id}.ply`, epsg, t.i * TILE_M + HALF_M, t.j * TILE_M + HALF_M, 0, report[k].ground.ground_m].join(','));
+  const rows = keptTiles.map((t, k) => [t.id, `${t.id}.ply`, epsg, t.i * TILE_M + HALF_M, t.j * TILE_M + HALF_M, 0, report[k].ground.ground_m, scansOf(report[k].won_by)].join(','));
   mkdirSync(dirname(GEOREF), { recursive: true });
   staged = join(dirname(GEOREF), `.${basename(GEOREF)}.${process.pid}`);
-  writeFileSync(staged, ['SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ', ...rows, ''].join('\n'));
+  writeFileSync(staged, ['SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ,SCANS', ...rows, ''].join('\n'));
 
   // 3. Swap.
   swap(keptTiles);
@@ -264,6 +273,15 @@ function bucket(s, si, epsg, tiles) {
 function flush(w) {
   if (w.used) writeSync(w.fd, new Uint8Array(w.ab, 0, w.used * REC_BYTES));
   w.used = 0;
+}
+
+// georef.csv's SCANS for a tile: every scan that won a voxel in it, most
+// voxels first, ties by name, ';'-separated (specs/splat-mosaic.md, revision 3).
+function scansOf(wonBy) {
+  return Object.entries(wonBy)
+    .sort(([a, na], [b, nb]) => nb - na || byteOrder(a, b))
+    .map(([scan]) => scan)
+    .join(';');
 }
 
 // Scores every (voxel, scan) of one tile, chooses each voxel's scan, and

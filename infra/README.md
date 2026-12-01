@@ -448,9 +448,14 @@ every two neighbouring tiles' grounds, the largest also printed), and
 `georef.csv`, one row per tile:
 
 ```
-SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ
-32651-352600-2770000,32651-352600-2770000.ply,32651,352650,2770050,0,24.987
+SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ,SCANS
+32651-352600-2770000,32651-352600-2770000.ply,32651,352650,2770050,0,24.987,KY0917A;KY0917C
 ```
+
+`SCANS` lists the scans that won a voxel in the tile, most voxels first,
+`;`-separated; the loader publishes it as the `scans` property, which the
+app shows when a tile is clicked. A `georef.csv` written before
+2026-12-01 has no `SCANS` and fails the splat load: re-run the mosaic.
 
 It always rebuilds every tile from every `clean/<scan>.ply`, replacing the
 previous mosaic only when the whole run succeeds; a tile that no longer has

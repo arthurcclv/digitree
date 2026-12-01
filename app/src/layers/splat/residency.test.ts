@@ -18,6 +18,7 @@ const at = (id: string, m: number): Splat => ({
   headingDeg: 0,
   scale: 1,
   bytes: 1,
+  scans: [],
 });
 
 /** The view centred `m` metres east of (LNG, LAT). */

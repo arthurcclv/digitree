@@ -90,4 +90,6 @@ export const SPLATS: SplatSource = {
   name: "Gaussian splat captures",
   // The median GROUNDZ of the delivered mosaic's tiles (25.07–26.26 m).
   sharedGroundZ: 25.85,
+  // The mosaic's tile, 100 m a side (infra/specs/splat-mosaic.md).
+  captureSizeM: 100,
 };

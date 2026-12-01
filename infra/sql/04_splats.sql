@@ -21,6 +21,10 @@
 --                across captures (app/src/layers/splat/specs/spec.md, *The
 --                ground*). A tile's OFFSETZ is 0 and its z the ellipsoidal
 --                height, so its ground_z is GROUNDZ, the mosaic's estimate.
+--   scans        SCANS: the scans the tile was built from, ';'-separated,
+--                most voxels won first (the mosaic's order, kept as is), each
+--                name trimmed. Display only: the app names them when a tile
+--                is clicked. Empty when unknown (a hand-written capture).
 --
 -- Over 100 m the azimuth is exact to under 1e-5° and the length to well under
 -- a millimetre. The app's contract is app/src/layers/splat/specs/spec.md,
@@ -108,7 +112,7 @@ DROP TABLE IF EXISTS stg_georef_csv, stg_georef;
 -- of the zone. `line` is not in the file: the identity numbers the rows in
 -- file order, so an error can name the CSV line (line + 1, after the header).
 CREATE UNLOGGED TABLE stg_georef_csv (
-  "SplatID" text, "File" text, "EPSG" text, "OFFSETX" text, "OFFSETY" text, "OFFSETZ" text, "GROUNDZ" text,
+  "SplatID" text, "File" text, "EPSG" text, "OFFSETX" text, "OFFSETY" text, "OFFSETZ" text, "GROUNDZ" text, "SCANS" text,
   line bigint GENERATED ALWAYS AS IDENTITY
 );
 
@@ -118,7 +122,7 @@ SET LOCAL splats.lod_dir TO :'splats_lod_dir';
 DO $$
 DECLARE
   csv  text := current_setting('splats.georef');
-  head text[] := ARRAY['SplatID','File','EPSG','OFFSETX','OFFSETY','OFFSETZ','GROUNDZ'];
+  head text[] := ARRAY['SplatID','File','EPSG','OFFSETX','OFFSETY','OFFSETZ','GROUNDZ','SCANS'];
 BEGIN
   -- missing_ok: no georef.csv is a fresh checkout, not an error. The table
   -- stays empty and the map shows no splats.
@@ -142,20 +146,24 @@ SELECT line + 1                     AS csv_line,
        nullif(btrim("File"), '')    AS file,
        btrim("EPSG") AS epsg_raw, btrim("OFFSETX") AS ox_raw,
        btrim("OFFSETY") AS oy_raw, btrim("OFFSETZ") AS oz_raw,
-       btrim("GROUNDZ") AS gz_raw
+       btrim("GROUNDZ") AS gz_raw,
+       coalesce(btrim("SCANS"), '') AS scans_raw
 FROM stg_georef_csv;
 
 ALTER TABLE stg_georef
   ADD COLUMN epsg integer, ADD COLUMN ox double precision,
   ADD COLUMN oy double precision, ADD COLUMN oz double precision,
-  ADD COLUMN gz double precision;
+  ADD COLUMN gz double precision, ADD COLUMN scan_list text[];
 
 UPDATE stg_georef SET
   epsg = CASE WHEN epsg_raw ~ '^\d{1,9}$' THEN epsg_raw::integer END,
   ox   = pg_temp.splat_number(ox_raw),
   oy   = pg_temp.splat_number(oy_raw),
   oz   = pg_temp.splat_number(oz_raw),
-  gz   = pg_temp.splat_number(gz_raw);
+  gz   = pg_temp.splat_number(gz_raw),
+  -- '' is no scans; otherwise every name, trimmed, in the CSV's order.
+  scan_list = CASE WHEN scans_raw = '' THEN '{}'::text[]
+                   ELSE ARRAY(SELECT btrim(n) FROM unnest(string_to_array(scans_raw, ';')) WITH ORDINALITY AS u(n, k) ORDER BY k) END;
 
 -- The rules, all collected before anything is raised:
 --
@@ -167,6 +175,8 @@ UPDATE stg_georef SET
 --             CRS whose grid north and point scale the placement assumes, and
 --             the only one the mosaic writes.
 --   OFFSET*, GROUNDZ  numbers.
+--   SCANS     may be empty; otherwise no empty name ('A;;B', 'A;') and no
+--             name twice: either is a hand edit gone wrong, not a tile.
 DO $$
 DECLARE
   dir      text := current_setting('splats.dir');
@@ -188,6 +198,13 @@ BEGIN
            LATERAL (VALUES ('OFFSETX', ox_raw, ox), ('OFFSETY', oy_raw, oy), ('OFFSETZ', oz_raw, oz), ('GROUNDZ', gz_raw, gz)) AS v(col, raw, val)
       WHERE val IS NULL
     UNION ALL
+    SELECT csv_line, format('line %s (%s): SCANS %L has an empty name', csv_line, splat_id, scans_raw)
+      FROM stg_georef WHERE '' = ANY (scan_list)
+    UNION ALL
+    SELECT csv_line, format('line %s (%s): SCANS %L names %s twice', csv_line, splat_id, scans_raw, dup)
+      FROM stg_georef,
+           LATERAL (SELECT n AS dup FROM unnest(scan_list) AS n WHERE n <> '' GROUP BY n HAVING count(*) > 1 ORDER BY n LIMIT 1) d
+    UNION ALL
     SELECT min(csv_line), format('%s appears on %s rows (lines %s)', splat_id, count(*),
                                  string_agg(csv_line::text, ', ' ORDER BY csv_line))
       FROM stg_georef WHERE splat_id IS NOT NULL GROUP BY splat_id HAVING count(*) > 1
@@ -203,7 +220,7 @@ BEGIN
   IF problems IS NOT NULL THEN
     RAISE EXCEPTION E'splats: % problem(s) in the georeferences:\n  %',
       cardinality(problems), array_to_string(problems, E'\n  ')
-      USING HINT = 'Each row is one capture: SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ, as scripts/splat-mosaic.mjs writes it.';
+      USING HINT = 'Each row is one capture: SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ,SCANS, as scripts/splat-mosaic.mjs writes it.';
   END IF;
 END $$;
 
@@ -214,14 +231,15 @@ FROM stg_georef ORDER BY splat_id;
 
 -- Ordered by splat_id, after RESTART IDENTITY: the same CSV always gives the
 -- same MVT feature ids.
-INSERT INTO splats (splat_id, file, bytes, ground_z, heading_deg, scale, geom)
+INSERT INTO splats (splat_id, file, bytes, ground_z, heading_deg, scale, geom, scans)
 SELECT splat_id, file,
        (pg_stat_file(current_setting('splats.dir') || '/' || file)).size,
        gz - oz,
        mod(degrees(ST_Azimuth(o::geography, p::geography))::numeric + 360, 360)::double precision,
        ST_Distance(o::geography, p::geography) / 100,
-       o
-FROM (SELECT splat_id, file, oz, gz,
+       o,
+       array_to_string(scan_list, ';')
+FROM (SELECT splat_id, file, oz, gz, scan_list,
              ST_Transform(ST_SetSRID(ST_MakePoint(ox, oy), epsg), 4326)       AS o,
              ST_Transform(ST_SetSRID(ST_MakePoint(ox, oy + 100), epsg), 4326) AS p
       FROM stg_georef) g
@@ -241,5 +259,6 @@ SELECT splat_id, file,
        round(ground_z::numeric, 3)     AS ground_z,
        round(ST_Y(geom)::numeric, 7)   AS origin_lat,
        round(ST_X(geom)::numeric, 7)   AS origin_lon,
-       pg_size_pretty(bytes)           AS size
+       pg_size_pretty(bytes)           AS size,
+       scans
 FROM splats ORDER BY splat_id;

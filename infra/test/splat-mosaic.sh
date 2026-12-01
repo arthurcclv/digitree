@@ -127,9 +127,27 @@ expect "writes two tiles and the report" "$(ls "$R/tiles" | tr '\n' ' ')" "32651
 # layer holds over a fifth of the peak, so it is the ground. Tile 352700
 # holds a3 alone, at 27.75.
 expect "georef.csv: one row per tile, by id, at their centres, OFFSETZ 0 and their ground" "$(cat "$R/georef.csv")" \
-"SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ
-32651-352600-2770000,32651-352600-2770000.ply,32651,352650,2770050,0,27.75
-32651-352700-2770000,32651-352700-2770000.ply,32651,352750,2770050,0,27.75"
+"SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ,SCANS
+32651-352600-2770000,32651-352600-2770000.ply,32651,352650,2770050,0,27.75,A;B
+32651-352700-2770000,32651-352700-2770000.ply,32651,352750,2770050,0,27.75,A"
+# SCANS names exactly each tile's won_by keys. The order is checked by the
+# literal rows above and the "SCANS order" case, not re-derived here.
+expect "  SCANS agrees with mosaic.json's won_by" "$(tail -n +2 "$R/georef.csv" | cut -d, -f8 | tr ';' '\n' | sort | paste -sd' ' -)" \
+  "$(node -e '
+    const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    console.log(m.tiles.map((t) => Object.keys(t.won_by).join("\n")).join("\n"));
+  ' "$R/tiles/mosaic.json" | sort | paste -sd' ' -)"
+
+case_ "SCANS order"
+# Three scans at one offset, every splat alone in its voxel: C, last by name,
+# wins three voxels, A and B one each. Most voxels first puts C ahead of a
+# sort by name; A and B tie, so they go by name.
+RO=$work/scans-order
+mk_scan "$RO" A 32651 352650 2770050 27 '[{"x": 0, "y": 0, "z": 0}]'
+mk_scan "$RO" B 32651 352650 2770050 27 '[{"x": 2, "y": 0, "z": 0}]'
+mk_scan "$RO" C 32651 352650 2770050 27 '[{"x": 4, "y": 0, "z": 0}, {"x": 6, "y": 0, "z": 0}, {"x": 8, "y": 0, "z": 0}]'
+ro_out=$(mosaic "$RO") || { echo "$ro_out"; echo "the mosaic failed unexpectedly" >&2; exit 1; }
+expect "most voxels won first, then ties by name" "$(tail -n +2 "$RO/georef.csv" | cut -d, -f8)" "C;A;B"
 expect "the tile header: the frame, the method and the 14 properties" "$(tile_read "$T0" 'r.header.join("|")')" \
   "ply|format binary_little_endian 1.0|element vertex 8|comment epsg 32651|comment offsetx 352650|comment offsety 2770050|comment offsetz 0|comment mosaic splat-mosaic revision 2, quality stub v7|property float x|property float y|property float z|property float f_dc_0|property float f_dc_1|property float f_dc_2|property float opacity|property float scale_0|property float scale_1|property float scale_2|property float rot_0|property float rot_1|property float rot_2|property float rot_3|end_header"
 expect_contains "reports each scan and its type" "$out" "A (ground): 9 splats, 7 kept"
@@ -386,6 +404,13 @@ X=$work/notype; mk_scan "$X" A 32651 352650 2770050 27 '[{"x": 0, "y": 0, "z": 0
 rejects "a config without a type" "$X" "A: $X/original/A/process_splat_config.json: has no \"type\""
 X=$work/badtype; TYPE=drone mk_scan "$X" A 32651 352650 2770050 27 '[{"x": 0, "y": 0, "z": 0}]'
 rejects "a type that is not aerial, ground or merged" "$X" "\"type\" must be one of aerial, ground, merged, got \"drone\""
+X=$work/semicolon; mk_scan "$X" "A;B" 32651 352650 2770050 27 '[{"x": 0, "y": 0, "z": 0}]'
+rejects "a scan name georef.csv's SCANS could not hold" "$X" "A;B: a scan name may not hold ';'"
+# Every name is checked before any scan is opened: A, first by name, has no
+# type, yet the error is B;C's.
+X=$work/semicolon-later; mk_scan "$X" A 32651 352650 2770050 27 '[{"x": 0, "y": 0, "z": 0}]'; echo '{"version": 1}' > "$X/original/A/process_splat_config.json"
+mk_scan "$X" "B;C" 32651 352650 2770050 27 '[{"x": 0, "y": 0, "z": 0}]'
+rejects "  checked for every scan before any is opened" "$X" "B;C: a scan name may not hold ';'"
 X=$work/empty; mkdir -p "$X/clean"
 rejects "no clean scans" "$X" "no cleaned scans in $X/clean"
 

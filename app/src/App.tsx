@@ -54,6 +54,7 @@ import { fromLocal, localDate, localMinutes, noonToday, offsetLabel } from "./li
 import { PLACE } from "./place";
 import { cameraReadout } from "./ui/cameraReadout";
 import { splatStateText } from "./ui/splatStateText";
+import { splatPickOf, splatScansText, splatTileText, UNCLICKED, type SplatPick } from "./ui/splatPickText";
 import { Compass } from "./ui/Compass";
 import { TreeCard } from "./ui/TreeCard";
 import { LayerMenu } from "./ui/LayerMenu";
@@ -192,6 +193,8 @@ export default function App() {
   const [probe, setProbe] = useState<ProbeResult | null>(null);
   const [temp, setTemp] = useState<TemperatureSettings>(DEFAULT_TEMPERATURE_SETTINGS);
   const [splat, setSplat] = useState<SplatSettings>(DEFAULT_SPLAT_SETTINGS);
+  // The last click's tile while the splats are on.
+  const [splatPick, setSplatPick] = useState<SplatPick>(UNCLICKED);
   const [petProbe, setPetProbe] = useState<PetProbe | null>(null);
   const [exportingPet, setExportingPet] = useState(false);
   const [exportingUsd, setExportingUsd] = useState(false);
@@ -218,7 +221,12 @@ export default function App() {
     closeTreeCard,
     zoomBy,
     resetNorth,
-  } = useMapEngine(basemap, settings, tree, sun, ao, temp, splat, setProbe, setPetProbe, setPickedTree);
+  } = useMapEngine(basemap, settings, tree, sun, ao, temp, splat, {
+    onProbe: setProbe,
+    onTemperatureProbe: setPetProbe,
+    onTreePick: setPickedTree,
+    onSplatProbe: (p) => setSplatPick(splatPickOf(p)),
+  });
 
   // A card for a tree the settings no longer draw would point at nothing.
   useEffect(() => {
@@ -291,7 +299,11 @@ export default function App() {
   const patch = (next: Partial<BuildingSettings>) =>
     setSettings((prev) => ({ ...prev, ...next }));
 
-  const patchSplat = (next: Partial<SplatSettings>) => setSplat((prev) => ({ ...prev, ...next }));
+  const patchSplat = (next: Partial<SplatSettings>) => {
+    // Hiding the layer clears the last click's tile.
+    if (next.visible === false) setSplatPick(UNCLICKED);
+    setSplat((prev) => ({ ...prev, ...next }));
+  };
 
   const patchTree = (next: Partial<TreeSettings>) =>
     setTree((prev) => ({ ...prev, ...next }));
@@ -580,6 +592,12 @@ export default function App() {
             <StatLine k="Drawn per frame" v={splatBudgetText(splat, splatStatus?.platformBudget ?? null)} plain />
             {splat.visible ? (
               <StatLine k="State" v={splatStateText(splatStatus, splat.minZoom, camera.zoom)} plain />
+            ) : null}
+            {splat.visible && splatPick.kind !== "unclicked" ? (
+              <>
+                <StatLine k="Tile" v={splatTileText(splatPick)} />
+                {splatPick.kind === "tile" ? <StatLine k="Scans" v={splatScansText(splatPick.tile)} plain /> : null}
+              </>
             ) : null}
             <StatLine k="Captures from" v={`z${splat.minZoom}`} />
           </Panel>

@@ -41,8 +41,14 @@ const [temp, setTemp] = useState<TemperatureSettings>(DEFAULT_TEMPERATURE_SETTIN
 const [probe, setProbe] = useState<ProbeResult | null>(null);
 const [petProbe, setPetProbe] = useState<PetProbe | null>(null);
 const [pickedTree, setPickedTree] = useState<TreeFeature | null>(null);
-// the engine reports probe clicks and the picked tree back
-useMapEngine(basemap, settings, tree, sun, ao, temp, splat, setProbe, setPetProbe, setPickedTree);
+const [splatPick, setSplatPick] = useState<SplatPick>(UNCLICKED);
+// the engine reports probe clicks, the picked tree and the picked tile back
+useMapEngine(basemap, settings, tree, sun, ao, temp, splat, {
+  onProbe: setProbe,
+  onTemperatureProbe: setPetProbe,
+  onTreePick: setPickedTree,
+  onSplatProbe: (p) => setSplatPick(splatPickOf(p)),
+});
 
 // useMapEngine.ts — on any settings change
 mounts.ao.update({ ao, extrusion: shadedExtrusion(settings) }); // every update first: one
@@ -400,7 +406,13 @@ setters (`setLod`, `setSortRadial`, `setConeFoveate`), which the layer keeps
 and applies to the live `SparkRenderer`, or to its constructor when Spark
 loads or the context changes. A change to the sort order or the foveation
 also resets Spark's `sortedCenter` or sets its `lodDirty`, because with the
-camera still Spark would not redo either on its own. It is stacked last. Full contract:
+camera still Spark would not redo either on its own. A click names the tile
+under it through the mount's `probe(lng, lat)`: the layer asks `Residency`
+for the known captures (`knownSplats`, loaded or not) and `captureAt`
+(`schema.ts`) picks the one whose square holds the point, moved into each
+capture's units by `captureLocal`, the inverse of `placeCapture` beside it in
+`frame.ts`. The host probes only while the layer is visible and hands the
+result to `App`, whose panel shows it as Tile and Scans lines. It is stacked last. Full contract:
 `src/layers/splat/specs/spec.md`.
 
 ## Module inventory
@@ -409,7 +421,7 @@ camera still Spark would not redo either on its own. It is stacked last. Full co
 | --- | --- |
 | `src/main.tsx` | React root, `StrictMode`, imports `styles.css` |
 | `src/App.tsx` | all control state, the chrome, the status bar, telemetry |
-| `src/lib/useMapEngine.ts` | the host: map lifecycle, the mounts and their order, layer sync, the one DAG, camera, the probe clicks, the tree pick and its card's popup (`treeCardElement`, `closeTreeCard`), and export hand-offs, `exportScene` (the USD export: frame, packages, root, zip); exports `Camera`; starts at `PLACE.home`; keeps `flyTo` / `setPitch` with no caller yet |
+| `src/lib/useMapEngine.ts` | the host: map lifecycle, the mounts and their order, layer sync, the one DAG, camera, the probe clicks (sunlight, temperature, the splat tile) reported through one `MapEngineCallbacks` object, the tree pick and its card's popup (`treeCardElement`, `closeTreeCard`), and export hand-offs, `exportScene` (the USD export: frame, packages, root, zip); exports `Camera`; starts at `PLACE.home`; keeps `flyTo` / `setPitch` with no caller yet |
 | `src/lib/mount/` | `LayerMount`, `nativeLayer` (bridge + re-add), `changed`, and `fakeMap` for tests; its own spec |
 | `src/lib/three/` | `ThreeLayer` (the renderer lifecycle, `pass`, coalesced `idle`, `moveend` as `viewMoved`), `projection`, `mercatorFrame`, `decomposeCamera`, `PREMULTIPLIED_OVER`; its own spec |
 | `src/lib/dag/` | the derived-layer DAG (`createGraph`): nodes, publish/clear, demand; pure, with its own spec |
@@ -425,6 +437,7 @@ camera still Spark would not redo either on its own. It is stacked last. Full co
 | `src/ui/Panel.tsx` | `Panel` / `Slider` / `CheckboxRow` / `Segmented` / `Badge` / `Spinner` / `StatLine` primitives — presentational only |
 | `src/ui/cameraReadout.ts` | the status bar's coordinate and zoom formatting; pure, tested |
 | `src/ui/splatStateText.ts` | the splat panel's State line (`loading <id>` / `loading k`, `n/m loaded · d drawn · k failed`); pure, tested |
+| `src/ui/splatPickText.ts` | the splat panel's last click as a `SplatPick` (`unclicked` / `empty` / `tile`) and its Tile and Scans lines (`none here`, `unknown`); pure, tested |
 | `src/ui/Compass.tsx` | bearing rose, inline SVG, click resets north |
 | `src/ui/TreeCard.tsx` | the picked tree's card, rendered by `App` into the host's popup; knows no tree, only a title, a kind and rows |
 | `src/ui/LayerMenu.tsx` | the viewport's layer-visibility popover; owns only its own open/closed state |

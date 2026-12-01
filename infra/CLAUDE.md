@@ -273,7 +273,7 @@ The splat captures are a second published interface, read by
 | `/3dgs-lod/<stem>-lod.rad`, `<stem>-lod-<n>.radc` | `files-locations.conf` | the app's `SPLATS.lodFiles` and `lodUrlOf`: what the layer draws, the header (by byte range) naming its chunk files beside it |
 
 Its properties — `splat_id`, `file`, `bytes`, `ground_z`, `heading_deg`,
-`scale`, `lng`, `lat` — are read by name, as the tree properties are. The LoD file's name is
+`scale`, `lng`, `lat`, `scans` — are read by name, as the tree properties are. The LoD file's name is
 not a property: it is `file` less its extension, plus `-lod.rad`, a rule held
 once on each side (`04_splats.sql`'s `splat_lod_problems` requires the file;
 the app's `lodUrlOf` derives the URL), so a rename touches both. The File
@@ -288,8 +288,9 @@ north. Rename any of these together with the app's schema and spec.
 A capture is a **tile of the mosaic** (`specs/splat-mosaic.md`), and its
 placement is **computed, not typed**: `04_splats.sql` places each tile from
 its row of `data/3dgs/georef.csv`
-(`SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ`, written whole by
-`splat-mosaic.mjs`): origin `(OFFSETX, OFFSETY)`, the tile's centre,
+(`SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ,SCANS`, written whole by
+`splat-mosaic.mjs`; `SCANS`, the scans that won a voxel in the tile, most
+first and `;`-separated, is published as `scans` for display only): origin `(OFFSETX, OFFSETY)`, the tile's centre,
 through PostGIS's UTM; heading the geodesic azimuth of grid north there;
 scale UTM's 1/k; and `ground_z` = `GROUNDZ − OFFSETZ`, the capture's ground
 as a local z, which the app draws on the map's ground. A tile stores

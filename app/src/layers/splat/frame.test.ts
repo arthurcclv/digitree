@@ -1,8 +1,8 @@
 import * as THREE from "three";
 import { describe, expect, test } from "vitest";
-import { frameAt, lngLatToMercator, metreInMercator, trueMetreAxes } from "../../lib/tiles";
+import { frameAt, lngLatToMercator, localToMercator, metreInMercator, trueMetreAxes } from "../../lib/tiles";
 import { SPLAT_REBASE_M } from "./constants";
-import { axesOf, placeCapture, rebased, similarity, type Placed } from "./frame";
+import { axesOf, captureLocal, placeCapture, rebased, similarity, type Placed } from "./frame";
 
 const TAIPEI: [number, number] = [121.5608, 25.0345];
 
@@ -173,5 +173,22 @@ describe("rebased", () => {
   test("moves to the frame at the centre past it", () => {
     const centre = eastOf(TAIPEI, SPLAT_REBASE_M + 100);
     expect(rebased(anchor, ...centre)).toEqual(frameAt(...centre));
+  });
+});
+
+describe("captureLocal", () => {
+  test("undoes placeCapture, stretch included", () => {
+    const splat = { lngLat: TAIPEI, groundZ: 25, headingDeg: 359.38231, scale: 1.0001324 };
+    const anchor = frameAt(...TAIPEI);
+    const placed = placeCapture(splat, anchor);
+    for (const [x, y] of [[0, 0], [30, -20], [-49.9, 49.9]]) {
+      const p = whole(placed, new THREE.Vector3(x, y, 25));
+      const m = localToMercator(anchor, p.x, p.y);
+      // Mercator back to lng/lat (grid.ts holds only the forward).
+      const lat = (Math.atan(Math.sinh(Math.PI * (1 - 2 * m.y))) * 180) / Math.PI;
+      const [lx, ly] = captureLocal(splat, m.x * 360 - 180, lat);
+      expect(lx).toBeCloseTo(x, 6);
+      expect(ly).toBeCloseTo(y, 6);
+    }
   });
 });

@@ -162,6 +162,11 @@ export class Residency<T> {
     return held;
   }
 
+  /** Every capture known now, loaded or not: what a click is tested against. */
+  knownSplats(): Iterable<Splat> {
+    return this.known.values();
+  }
+
   counts(): Pick<SplatStatus, "known" | "loaded" | "loading" | "errors"> {
     return { known: this.known.size, loaded: this.loaded.size, loading: [...this.loading], errors: [...this.errors] };
   }

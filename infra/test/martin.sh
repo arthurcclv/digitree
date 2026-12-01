@@ -20,6 +20,17 @@ bad() { printf '  \033[31mFAIL\033[0m %s\n       %s\n' "$1" "$2"; fail=$((fail +
 
 NAME=infra-martin-test
 
+# get <path> [header…]: the test Martin's raw answer to GET <path>, CRs
+# removed, asked from inside the db container (bash's /dev/tcp).
+get() {
+  local path=$1 extra= h; shift
+  for h in "$@"; do extra+="$h\r\n"; done
+  docker compose exec -T db bash -c "
+    exec 3<>/dev/tcp/$NAME/3000 || exit 1
+    printf 'GET $path HTTP/1.0\r\nHost: martin\r\n$extra\r\n' >&3
+    cat <&3" 2>/dev/null | tr -d '\r'
+}
+
 image=$(docker compose config --format json | node test/compose-config.mjs martin image)
 case "$image" in
   *:latest | *[!0-9.]) bad "the image is pinned to an exact version" "got [$image]" ;;
@@ -41,10 +52,7 @@ docker compose run -d --no-deps --name "$NAME" martin \
 
 catalog=
 for _ in $(seq 30); do
-  catalog=$(docker compose exec -T db bash -c "
-    exec 3<>/dev/tcp/$NAME/3000 || exit 1
-    printf 'GET /catalog HTTP/1.0\r\nHost: martin\r\n\r\n' >&3
-    cat <&3" 2>/dev/null | tr -d '\r') && [ -n "$catalog" ] && break
+  catalog=$(get /catalog) && [ -n "$catalog" ] && break
   [ "$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = true ] || break
   sleep 1
 done
@@ -61,13 +69,20 @@ for source in trees splats; do
   esac
 done
 
+# The splats source publishes every property the app reads by name
+# (app/src/layers/splat/schema.ts), scans among them (splat spec revision 19).
+tilejson=$(get /splats)
+for field in splat_id file bytes ground_z heading_deg scale lng lat scans; do
+  case "$tilejson" in
+    *"\"$field\":"*) ok "  splats publishes $field" ;;
+    *) bad "  splats publishes $field" "not in its TileJSON's fields" ;;
+  esac
+done
+
 # Martin's default CORS lets a browser on any origin read it: what a frontend
 # that talks to Martin directly relies on (specs/network-access.md, rule 10).
 # A Martin upgrade that changes the default fails here.
-cors=$(docker compose exec -T db bash -c "
-  exec 3<>/dev/tcp/$NAME/3000 || exit 1
-  printf 'GET /catalog HTTP/1.0\r\nHost: martin\r\nOrigin: http://frontend.example:8080\r\n\r\n' >&3
-  cat <&3" 2>/dev/null | tr -d '\r' | sed -n 's/^[Aa]ccess-[Cc]ontrol-[Aa]llow-[Oo]rigin: //p')
+cors=$(get /catalog 'Origin: http://frontend.example:8080' | sed -n 's/^[Aa]ccess-[Cc]ontrol-[Aa]llow-[Oo]rigin: //p')
 case "$cors" in
   "*" | "http://frontend.example:8080") ok "allows a request from another origin (CORS)" ;;
   *) bad "allows a request from another origin (CORS)" "Access-Control-Allow-Origin: [$cors]" ;;

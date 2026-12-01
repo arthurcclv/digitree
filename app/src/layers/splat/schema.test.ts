@@ -1,7 +1,17 @@
 import { PbfWriter } from "pbf";
 import { describe, expect, test } from "vitest";
-import { decodeMvt, lngLatToMercator, tileOfLngLat, type TileGeometry, type TileId } from "../../lib/tiles";
 import {
+  decodeMvt,
+  lngLatToMercator,
+  localToMercator,
+  frameAt,
+  tileOfLngLat,
+  trueMetreAxes,
+  type TileGeometry,
+  type TileId,
+} from "../../lib/tiles";
+import {
+  captureAt,
   lodUrlOf,
   splatOf,
   splatsIn,
@@ -21,6 +31,7 @@ const PROPS = {
   scale: 1.01,
   lng: LNG,
   lat: LAT,
+  scans: "kp_04;kp_01",
 };
 
 /**
@@ -71,6 +82,7 @@ const splat = (id: string, lng: number, lat: number): Splat => ({
   headingDeg: 0,
   scale: 1,
   bytes: 1,
+  scans: [],
 });
 
 describe("splatOf", () => {
@@ -83,7 +95,18 @@ describe("splatOf", () => {
       headingDeg: 30,
       scale: 1.01,
       bytes: 40422461,
+      scans: ["kp_04", "kp_01"],
     });
+  });
+
+  test.each([
+    ["A;B", ["A", "B"]],
+    [" A ; B ", ["A", "B"]],
+    ["A", ["A"]],
+    ["", []],
+    ["  ", []],
+  ])("reads scans %j", (scans, want) => {
+    expect(splatOf({ ...PROPS, scans })?.scans).toEqual(want);
   });
 
   test.each([
@@ -102,6 +125,11 @@ describe("splatOf", () => {
     ["a non-finite lat", { ...PROPS, lat: Number.POSITIVE_INFINITY }],
     ["a lng past 180", { ...PROPS, lng: 180.5 }],
     ["a lat past Web Mercator's limit", { ...PROPS, lat: -85.1 }],
+    ["no scans", { ...PROPS, scans: undefined }],
+    ["a non-string scans", { ...PROPS, scans: 3 }],
+    ["an empty scan name", { ...PROPS, scans: "A;;B" }],
+    ["a trailing ';'", { ...PROPS, scans: "A;" }],
+    ["a scan name twice", { ...PROPS, scans: "A;B; A" }],
   ])("drops a feature with %s", (_, props) => {
     expect(splatOf(props as Record<string, unknown>)).toBeNull();
   });
@@ -158,5 +186,72 @@ describe("splatsIn", () => {
     const near = splat("near", 121.5391, 25.0386);
     const centre = lngLatToMercator(121.539, 25.0386);
     expect(splatsIn([[far, near], [near]], centre).map((s) => s.id)).toEqual(["near", "far"]);
+  });
+});
+
+describe("captureAt", () => {
+  /**
+   * The point at (x, y) in a capture's own units: its placement applied, the
+   * forward of what `captureAt` inverts (*The frame*), worked independently.
+   */
+  const pointAt = (s: Splat, x: number, y: number): [number, number] => {
+    const h = (s.headingDeg * Math.PI) / 180;
+    // rotateZ(−heading): local +y lands heading clockwise from north.
+    const e = s.scale * (x * Math.cos(h) + y * Math.sin(h));
+    const n = s.scale * (-x * Math.sin(h) + y * Math.cos(h));
+    const axes = trueMetreAxes(s.lngLat[1]);
+    const m = localToMercator(frameAt(s.lngLat[0], s.lngLat[1]), e * axes.east, n * axes.north);
+    // Mercator back to lng/lat (grid.ts holds only the forward).
+    const lat = (Math.atan(Math.sinh(Math.PI * (1 - 2 * m.y))) * 180) / Math.PI;
+    return [m.x * 360 - 180, lat];
+  };
+  const at = (s: Splat, x: number, y: number) => captureAt([s], ...pointAt(s, x, y), 100);
+  const square = splat("sq", 121.54, 25.04);
+
+  test("holds its centre, and just inside each side", () => {
+    expect(at(square, 0, 0)?.id).toBe("sq");
+    for (const [x, y] of [[49.9, 0], [-49.9, 0], [0, 49.9], [0, -49.9], [49.9, 49.9]]) {
+      expect(at(square, x, y)?.id).toBe("sq");
+    }
+  });
+
+  test("not just outside each side", () => {
+    for (const [x, y] of [[50.1, 0], [-50.1, 0], [0, 50.1], [0, -50.1]]) {
+      expect(at(square, x, y)).toBeNull();
+    }
+  });
+
+  test("turned and scaled as infra places a UTM tile", () => {
+    const tile = { ...splat("tile", 121.54, 25.04), headingDeg: 359.38231, scale: 1.0001324 };
+    expect(at(tile, 49.9, 49.9)?.id).toBe("tile");
+    expect(at(tile, 50.1, 49.9)).toBeNull();
+    // The unturned square's corner is outside the turned tile at the same
+    // origin: the 0.62° turn moves it about 0.54 m across a side.
+    expect(captureAt([tile], ...pointAt(square, 49.9, 49.9), 100)).toBeNull();
+  });
+
+  test("on a shared edge the nearer origin wins, then the id", () => {
+    const west = splat("west", 121.54, 25.04);
+    const eastLng = pointAt(west, 100, 0)[0];
+    const east = splat("east", eastLng, 25.04);
+    // On the edge, a hair west: both squares hold it, west's origin is nearer.
+    expect(captureAt([east, west], ...pointAt(west, 49.99, 0), 100.1)?.id).toBe("west");
+    expect(captureAt([west, east], ...pointAt(west, 50.01, 0), 100.1)?.id).toBe("east");
+    // Two captures at one origin: the id decides.
+    const twin = splat("a-twin", 121.54, 25.04);
+    expect(captureAt([west, twin], 121.54, 25.04, 100)?.id).toBe("a-twin");
+  });
+
+  test("nearer is measured in true metres, not each capture's own units", () => {
+    // big's square is 200 m across (scale 2), small's 100 m; their origins
+    // are 100 m apart. The point is 60 m from big (30 of its units) and 40 m
+    // from small (40 of its): small is nearer.
+    const big = { ...splat("big", 121.54, 25.04), scale: 2 };
+    const small = splat("small", pointAt(big, 50, 0)[0], 25.04);
+    expect(captureAt([big, small], ...pointAt(big, 30, 0), 100)?.id).toBe("small");
+  });
+
+  test("nothing known", () => {
+    expect(captureAt([], 121.54, 25.04, 100)).toBeNull();
   });
 });

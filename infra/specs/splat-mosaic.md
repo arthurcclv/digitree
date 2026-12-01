@@ -1,6 +1,10 @@
 # Spec — `splat-mosaic.mjs`: every cleaned scan, in one frame, cut into 100 m tiles, the best scan per voxel
 
-Status: **revision 2, approved 2026-11-30**: every scan declares its
+Status: **revision 3, approved 2026-12-01**:
+`georef.csv` gains `SCANS`, the scans each tile was built from, which the
+loader stores and Martin publishes as `scans`, for the app's click-to-name
+(splat layer spec revision 19). See *Changes from revision 2*. **Revision 2,
+approved 2026-11-30**: every scan declares its
 **type** (`aerial`, `ground` or `merged`) in its
 `process_splat_config.json`, and a **voxel column** (every voxel at one 1 m
 (E, N), at any height) that holds a merged scan's splats takes splats from
@@ -363,12 +367,19 @@ end_header
   about 25 m here (2 µm), and still keeps 0.25 mm at 4,000 m.
 
 **`georef.csv`**: rewritten whole, one row per tile, sorted by id, in the
-header the loader already reads:
+header the loader reads:
 
 ```
-SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ
-32651-352600-2770000,32651-352600-2770000.ply,32651,352650,2770050,0,24.98731
+SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ,SCANS
+32651-352600-2770000,32651-352600-2770000.ply,32651,352650,2770050,0,24.98731,KY0917A;KY0917C
 ```
+
+`SCANS` (revision 3) is every scan that won a voxel in the tile — the keys
+of its `won_by` in `mosaic.json` — `;`-separated, most voxels won first,
+ties by name. A kept tile always has at least one. A scan name holding `;`,
+`,`, `"`, a line break or leading/trailing space is refused, naming the
+scan; every name is checked before any scan is opened, so no splat is read, since it could not round-trip through the
+CSV and the loader's split.
 
 Numbers are written in their shortest exact form (JavaScript's
 `String(number)`), here and in the tile headers. `OFFSETZ` is the header's,
@@ -641,6 +652,41 @@ and every `georef*.csv` fixture gains the column. In `app/`,
   the PLY's georeference), 2026-10-21 (`source/`) and 2026-10-20 (placed from
   control points), and the datum groups' entry (`altitude_m` = `OFFSETZ −
   datum`).
+
+## Changes from revision 2
+
+- **`georef.csv` gains an eighth column, `SCANS`** (*Output contract*): the
+  scans that won a voxel in the tile, most voxels first, ties by name. Scan
+  names that could not round-trip are refused up front (*Output contract*).
+  The tiles, `mosaic.json` and the selection do not change; the tile header
+  and `mosaic.json` stay `revision 2`.
+- **The loader** (`sql/04_splats.sql`) requires the new header exactly: the
+  seven-column one is a header error, as the revision 12 header without
+  `GROUNDZ` was. `SCANS` is trimmed, may be empty (a hand-written capture
+  whose scans are unknown), and is refused, naming the line and the
+  capture, when it holds an empty name (`A;;B`, `A;`) or a name twice; each
+  name is trimmed. It is stored in a new column `scans text NOT NULL`
+  (`sql/01_schema.sql`), names joined by `;` with no spaces.
+- **Martin** publishes it as property `scans` (`text`), which joins the
+  published interface (`infra/CLAUDE.md`); the app reads it through
+  `splatOf`.
+- **Re-run the mosaic** (`node scripts/splat-mosaic.mjs`) before the next
+  `./load.sh`: an existing `georef.csv` has the old header and fails the
+  splat load (the trees still load). The tiles it writes are byte-identical,
+  so `build-lod.sh` need not re-run.
+- Tests: `test/splat-mosaic.sh` — `georef.csv`'s `SCANS` in the *output*
+  case (two scans in one tile, ordered by voxels won, and a tie by name),
+  agreeing with `mosaic.json`'s `won_by`; a scan named with `;` is refused,
+  named, with no `tiles/` made, even after a scan that sorts first and
+  would fail on its own (its name is checked first). `test/run.sh` — every `georef*.csv`
+  fixture gains the column; `scans` loads `"A;B"`, `" A ; B "` as `A;B`,
+  and `""` as `''`; it rejects `A;;B`, `A;` and `A;A`, each naming the line;
+  the seven-column header is rejected; the mosaic-written case's `scans`
+  matches its `won_by`. `test/martin.sh` asserts `scans` is in the
+  `splats` TileJSON's fields.
+- Docs: `infra/CLAUDE.md` (the georef header and the property list),
+  `infra/README.md` (the header), the splat layer spec's copies of the CSV,
+  the table and the Martin section (revision 19).
 
 ## Changes from revision 1
 

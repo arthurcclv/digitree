@@ -86,7 +86,11 @@ CREATE TABLE splats (
   -- is snapped to the tile's grid (~0.54 m at z14), so it only says which
   -- tiles hold the capture. Generated, so they can never disagree with geom.
   lng         double precision GENERATED ALWAYS AS (ST_X(geom)) STORED,
-  lat         double precision GENERATED ALWAYS AS (ST_Y(geom)) STORED
+  lat         double precision GENERATED ALWAYS AS (ST_Y(geom)) STORED,
+  -- The scans the capture was built from, ';'-separated, most voxels won
+  -- first; '' when unknown. Display only: the app names them when a tile is
+  -- clicked. A text, not an array: MVT properties are scalars.
+  scans       text NOT NULL
 );
 
 CREATE INDEX splats_geom_idx ON splats USING GIST (geom);

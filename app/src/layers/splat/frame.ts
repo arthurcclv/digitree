@@ -4,6 +4,7 @@ import {
   lngLatToMercator,
   mercatorToLocal,
   metreInMercator,
+  toLocal,
   trueMetreAxes,
   type LocalFrame,
   type MetreAxes,
@@ -81,4 +82,21 @@ export function similarity(splat: Pick<Splat, "headingDeg" | "scale">): THREE.Ma
  */
 export function axesOf(splat: Pick<Splat, "lngLat">): MetreAxes {
   return trueMetreAxes(splat.lngLat[1]);
+}
+
+/**
+ * A point in a capture's own units, `[x, y]` about its origin: `placeCapture`
+ * undone, in the capture's own frame (where `k` is 1 and the ground does not
+ * matter). The map's metres go back to true metres (`axesOf`), then through
+ * `similarity`'s inverse. What `captureAt` tests a click with.
+ */
+export function captureLocal(
+  splat: Pick<Splat, "lngLat" | "headingDeg" | "scale">,
+  lng: number,
+  lat: number,
+): [number, number] {
+  const [east, north] = toLocal(frameAt(splat.lngLat[0], splat.lngLat[1]), lng, lat);
+  const axes = axesOf(splat);
+  const v = new THREE.Vector3(east / axes.east, north / axes.north, 0).applyMatrix4(similarity(splat).invert());
+  return [v.x, v.y];
 }

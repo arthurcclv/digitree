@@ -81,6 +81,8 @@ interface SplatSource {
   name: string;
   sharedGroundZ: number;  // the local z drawn at the map's ground for every
                           // capture when the layer's snapToGround is off
+  captureSizeM: number;   // a capture's square, in its own units: what a click
+                          // is tested against (the splat spec, *Picking a tile*)
 }
 ```
 
@@ -197,7 +199,7 @@ store.dispose()                      // aborts in-flight fetches; the store is d
 | `TREES: TreeSource` | `tiles: "${VITE_TILES_URL}/trees/{z}/{x}/{y}"` (default origin `http://localhost:3000`; `tiles`, not the TileJSON, for the reason in the tree spec, *Why `source.tiles`*), `sourceLayer: "trees"`, zoom 14–20, the inventory bounds, `"臺北市政府 · Taipei City open data"`, `name: "Taipei Trees"`, `sourceKind: "postgis-martin"`, `fallbackHeightM: 9.1` (the inventory's measured median height) |
 | `TREES_SURVEYED` | `162_930`, the panel's "Surveyed trees", formerly `TREES_TOTAL` |
 | `BUILDINGS: BuildingSource` | `tileJson: OSM_TILEJSON`, `sourceLayer: "building"`, `attribution: OSM_ATTRIBUTION`, `name: "OSM Buildings"`, `sourceKind: "osm-openfreemap"` |
-| `SPLATS: SplatSource` | `tiles: "${VITE_TILES_URL}/splats/{z}/{x}/{y}"`, `sourceLayer: "splats"`, `files: "${VITE_FILES_URL}/3dgs/"`, `lodFiles: "${VITE_FILES_URL}/3dgs-lod/"` (default origin `http://localhost:3080`; fetched directly, `specs/origins.md`), `attribution: "3DGS captures"` (a placeholder until the captures' credit is known), `name: "Gaussian splat captures"`, `sharedGroundZ: 25.85` (the median of the delivered tiles' `GROUNDZ`) |
+| `SPLATS: SplatSource` | `tiles: "${VITE_TILES_URL}/splats/{z}/{x}/{y}"`, `sourceLayer: "splats"`, `files: "${VITE_FILES_URL}/3dgs/"`, `lodFiles: "${VITE_FILES_URL}/3dgs-lod/"` (default origin `http://localhost:3080`; fetched directly, `specs/origins.md`), `attribution: "3DGS captures"` (a placeholder until the captures' credit is known), `name: "Gaussian splat captures"`, `sharedGroundZ: 25.85` (the median of the delivered tiles' `GROUNDZ`), `captureSizeM: 100` (the mosaic's tile) |
 
 - `BUILDINGS` is built from `basemaps`' `OSM_TILEJSON` and `OSM_ATTRIBUTION`,
   so the basemap and the buildings still share one OSM snapshot (DECISIONS

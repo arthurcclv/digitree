@@ -105,10 +105,12 @@ src/
                       ones are drawn (the nearest, half the page pool);
                       pure, no mesh
       schema.ts       SplatSource; splatOf() — the one reading of a capture;
+                      captureAt() — the capture whose square holds a point;
                       lodUrlOf, splatTiles, splatsIn
       frame.ts        the anchor (a LocalFrame; rebased) and placeCapture() —
                       a capture's whole transform in the anchor's frame, as
-                      the mesh matrix + the stretch's origin and axes
+                      the mesh matrix + the stretch's origin and axes;
+                      captureLocal() — its inverse, for captureAt
       stretch.ts      makeStretch() — the per-axis part of placement, as a
                       Spark world modifier about the capture's origin
       state.ts, constants.ts
@@ -154,6 +156,8 @@ src/
     TreeCard.tsx    the picked tree's card, portalled into the host's popup
     cameraReadout.ts  the status bar's lat/lon/zoom formatting (pure, tested)
     splatStateText.ts the splat panel's State line (pure, tested)
+    splatPickText.ts  the splat panel's Tile and Scans lines, for a click
+                      (pure, tested)
   App.tsx           the interface: control state, panel, status bar, telemetry
   sources.ts        the app's datasets (TREES, BUILDINGS, SPLATS) — the only place
                     an endpoint lives; layers take them as descriptors

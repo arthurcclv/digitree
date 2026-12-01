@@ -24,13 +24,14 @@ import {
   SPLAT_ROOT_SHARE,
 } from "./constants";
 import {
+  captureAt,
   lodUrlOf,
   splatsIn,
   splatTiles,
   type Splat,
   type SplatSource,
 } from "./schema";
-import { splatStatus, type SplatStatus } from "./state";
+import { splatStatus, type SplatProbe, type SplatStatus } from "./state";
 import { Residency, type Next } from "./residency";
 import { makeStretch, type Stretch } from "./stretch";
 
@@ -113,6 +114,15 @@ export class ThreeSplatLayer extends ThreeLayer {
     // must not derive one from the other again.
     this.camera.matrixAutoUpdate = false;
     this.camera.matrixWorldAutoUpdate = false;
+  }
+
+  /**
+   * The known capture whose square holds the point, and its scans; `null` for
+   * none. Synchronous; fetches nothing. See *Picking a tile*.
+   */
+  probe(lng: number, lat: number): SplatProbe | null {
+    const hit = captureAt(this.residency.knownSplats(), lng, lat, this.source.captureSizeM);
+    return hit ? { id: hit.id, scans: [...hit.scans] } : null;
   }
 
   setVisibility(visible: boolean): void {

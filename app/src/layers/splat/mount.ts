@@ -3,14 +3,17 @@ import { SPLAT_LAYER_ID } from "./constants";
 import { splatRecord } from "./records";
 import type { SplatSource } from "./schema";
 import { ThreeSplatLayer, type SplatLayerDeps } from "./splatLayer";
-import type { SplatStatus } from "./state";
+import type { SplatProbe, SplatStatus } from "./state";
 import type { SplatSettings } from "./index";
 
 export interface SplatMountHooks {
   onStatus?: (status: SplatStatus) => void;
 }
 
-export type SplatMount = LayerMount<SplatSettings>;
+export interface SplatMount extends LayerMount<SplatSettings> {
+  /** The known capture whose square holds the point; `null` for none. See *Picking a tile*. */
+  probe(lng: number, lat: number): SplatProbe | null;
+}
 
 /**
  * The splat captures attached to a map. See *The mount* in `specs/spec.md`,
@@ -46,6 +49,7 @@ export function mountSplat(
 
   return {
     update,
+    probe: (lng, lat) => layer.probe(lng, lat),
     prepareSync() {
       native.ensureAdded();
       return [splatRecord(settings!)];

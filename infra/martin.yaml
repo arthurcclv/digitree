@@ -87,3 +87,7 @@ postgres:
         # the origin from these and the point only places the capture in tiles.
         lng: float8
         lat: float8
+        # The scans the tile was built from, ';'-separated, most voxels won
+        # first; '' when unknown. Display only: the app's splat panel names
+        # them when a tile is clicked (splat spec revision 19).
+        scans: text

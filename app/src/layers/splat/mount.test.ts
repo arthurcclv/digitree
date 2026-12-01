@@ -35,6 +35,7 @@ const SOURCE: SplatSource = {
   attribution: "",
   name: "",
   sharedGroundZ: 10,
+  captureSizeM: 100,
 };
 const SHOWN: SplatSettings = { ...DEFAULT_SPLAT_SETTINGS, visible: true };
 
@@ -46,6 +47,7 @@ const splat = (id: string, lng: number, lat: number): Splat => ({
   headingDeg: 0,
   scale: 1,
   bytes: 1,
+  scans: [`${id}-scan`],
 });
 
 /**
@@ -219,8 +221,34 @@ describe("mountSplat", () => {
   test("exposes exactly its members", () => {
     const f = fakeMap();
     const m = mountSplat({ map: f.map, graph: createGraph() }, { splats: SOURCE }, DEFAULT_SPLAT_SETTINGS);
-    expect(Object.keys(m).sort()).toEqual(["dispose", "prepareSync", "update"]);
+    expect(Object.keys(m).sort()).toEqual(["dispose", "prepareSync", "probe", "update"]);
     m.dispose();
+  });
+
+  test("probe names no tile before any is fetched, and fetches nothing", () => {
+    const { d, fetched } = deps({ "14/13723/7014": [splat("a", 121.539, 25.0386)] });
+    const m = mountSplat({ map: fakeMap().map, graph: createGraph() }, { splats: SOURCE }, SHOWN, {}, d);
+    expect(m.probe(121.539, 25.0386)).toBeNull();
+    expect(fetched).toEqual([]);
+    m.dispose();
+  });
+
+  test("probe names the known capture under a point, and its scans, loaded or not", async () => {
+    const spark = fakeSpark();
+    const a = { ...splat("a", 121.539, 25.0386), scans: ["kp_04", "kp_01"] };
+    const { d } = deps({ "14/13723/7014": [a] }, spark);
+    const layer = new TestSplatLayer(SOURCE, d);
+    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.setVisibility(true);
+    await settle();
+    await settle();
+    // Known and loading, not yet loaded.
+    expect(loadedOf(layer).size).toBe(0);
+    // 30 m east of its origin: inside its 100 m square.
+    expect(layer.probe(121.539 + 0.0003, 25.0386)).toEqual({ id: "a", scans: ["kp_04", "kp_01"] });
+    // 80 m east: outside.
+    expect(layer.probe(121.539 + 0.0008, 25.0386)).toBeNull();
+    layer.dispose();
   });
 
   test("syncs the record the builder makes", () => {

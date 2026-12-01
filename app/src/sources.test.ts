@@ -54,6 +54,11 @@ describe("SPLATS", () => {
   test("shares the median ground of the delivered mosaic's tiles", () => {
     expect(SPLATS.sharedGroundZ).toBe(25.85);
   });
+
+  // *Picking a tile* in the splat spec: the mosaic's 100 m tile.
+  test("tests a click against the mosaic's 100 m square", () => {
+    expect(SPLATS.captureSizeM).toBe(100);
+  });
 });
 
 // `lib/tiles/specs/origins.md`, *Invariants* 2: the settings move every URL.

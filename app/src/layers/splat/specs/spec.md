@@ -1,8 +1,12 @@
 # Gaussian splat layer — spec
 
-> **Status: approved 2026-10-20, implemented. Revision 18 (only the nearest
+> **Status: approved 2026-10-20, implemented. Revision 19 (a click on the
+> map names the tile under it and the scans it was built from, in the
+> panel: the mount's `probe(lng, lat)`, infra's new `scans` property) —
+> approved 2026-12-01, implemented;** see *Changes in revision 19*.
+> Revision 18 (only the nearest
 > loaded captures are drawn, half Spark's page pool's worth, so the rest give
-> their root pages back to detail) — approved 2026-11-30, implemented;** see
+> their root pages back to detail) — approved 2026-11-30, implemented; see
 > *Changes in revision 18*.
 > Revision 17 (two of Spark's
 > quality settings in the panel: `sortRadial`, checkbox "Radial sort", and
@@ -393,8 +397,8 @@ the tiles, one row per tile, and the loader reads that.
 by `splat-mosaic.mjs`. The header is matched exactly:
 
 ```
-SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ
-32651-352600-2770000,32651-352600-2770000.ply,32651,352650,2770050,0,24.98731
+SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ,SCANS
+32651-352600-2770000,32651-352600-2770000.ply,32651,352650,2770050,0,24.98731,KY0917A;KY0917C
 ```
 
 | column | meaning | rule |
@@ -405,6 +409,7 @@ SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ
 | `OFFSETX`, `OFFSETY` | the header's `offsetx`, `offsety`: the UTM easting and northing of the file's origin, the tile's centre | finite |
 | `OFFSETZ` | the header's `offsetz`: the height of the file's origin, in `gnss.csv`'s datum (WGS 84 ellipsoidal); 0 for a tile, whose z is that height itself | finite |
 | `GROUNDZ` | the capture's ground, in the same datum: the height drawn at the map's ground. For a tile, the mosaic's estimate (`infra/specs/splat-mosaic.md`, *The ground*) | finite |
+| `SCANS` | the scans the capture was built from, `;`-separated (revision 19). For a tile, every scan that won a voxel in it, most voxels first, ties by name (`mosaic.json`'s `won_by`) | may be empty (unknown); each name non-empty after trimming, no name twice |
 
 **The placement** (in `sql/04_splats.sql`, PostGIS, per capture),
 with `O` the origin `(OFFSETX, OFFSETY)` in `EPSG` and `P` the point 100 m
@@ -456,7 +461,8 @@ it: it is a fact about the dataset, a descriptor field (rule 8).
 naming the CSV line or the capture: an empty `SplatID` or `File`; a `File`
 that is a path, not `.ply`, or not in `data/3dgs/tiles/`; an `EPSG` that is
 not an integer in the UTM ranges; an `OFFSET*` or a `GROUNDZ` that is not a
-number; a `SplatID` or a `File` on two rows; a capture without its LoD. A
+number; a `SCANS` with an empty name (`A;;B`, a trailing `;`) or a name
+twice; a `SplatID` or a `File` on two rows; a capture without its LoD. A
 missing `georef.csv` loads an empty table and says so.
 
 ### The `splats` table and its loader
@@ -474,7 +480,8 @@ CREATE TABLE splats (
   scale       real NOT NULL CHECK (scale > 0), -- local units → metres
   geom        geometry(Point, 4326) NOT NULL, -- where local (0, 0) lands
   lng         double precision GENERATED ALWAYS AS (ST_X(geom)) STORED, -- geom's, exactly
-  lat         double precision GENERATED ALWAYS AS (ST_Y(geom)) STORED  -- (*Martin*, below)
+  lat         double precision GENERATED ALWAYS AS (ST_Y(geom)) STORED, -- (*Martin*, below)
+  scans       text NOT NULL                 -- SCANS, trimmed: ';'-separated names, '' when unknown
 );
 ```
 
@@ -520,7 +527,8 @@ loader: `splats_georef` (default `/data/3dgs/georef.csv`), `splats_dir`
 `martin.yaml` publishes the table, explicitly, as source id **`splats`** and
 MVT layer **`splats`**: `id_column: id`, point geometry, `minzoom: 14`,
 `maxzoom: 20`, properties `splat_id`, `file`, `bytes`, `ground_z`
-(`float8`), `heading_deg`, `scale`, `lng` and `lat` (both `float8`). These names join the
+(`float8`), `heading_deg`, `scale`, `lng` and `lat` (both `float8`), and
+`scans` (`text`, revision 19). These names join the
 published interface in `infra/CLAUDE.md`, next to `trees`.
 
 **The point geometry is not the origin.** MVT stores geometry as integers on
@@ -572,14 +580,19 @@ interface SplatSource {
   name: string;
   sharedGroundZ: number;  // 25.85 — the local z drawn at the map's ground for
                           // every capture when snapToGround is off
+  captureSizeM: number;   // 100 — a capture's square, in its own units, about
+                          // its origin: what a click is tested against (revision 19)
 }
 ```
 
 `schema.ts` holds the one reading (rule 5):
 
 - `splatOf(props)` reads one feature into a `Splat` (`id`, `file`,
-  `lngLat`, `groundZ`, `headingDeg`, `scale`, `bytes`). It returns
+  `lngLat`, `groundZ`, `headingDeg`, `scale`, `bytes`, `scans`). It returns
   `null`, never a guess, for a feature with a missing or invalid property.
+  `scans` is the `scans` property split on `;`, each name trimmed: `[]` for
+  `""`. A `scans` that is not a string, or holds an empty name or a name twice,
+  is invalid (the loader's rule, held on both sides).
   `lngLat` is `[lng, lat]` from the `lng` and `lat` properties, which must be
   finite with `lng` in [−180, 180] and `lat` in [−85.06, 85.06] (Web
   Mercator's range). It never comes from the feature's geometry, which is
@@ -746,7 +759,7 @@ Follows `src/lib/mount/specs/spec.md`, and adds one row to its table:
 
 | factory | sources | `S` | hooks | extra members |
 | --- | --- | --- | --- | --- |
-| `mountSplat` | `{ splats: SplatSource }` | `SplatSettings` | `onStatus(SplatStatus)` | — |
+| `mountSplat` | `{ splats: SplatSource }` | `SplatSettings` | `onStatus(SplatStatus)` | `probe(lng, lat)` (revision 19) |
 
 A fifth argument, `deps`, replaces Spark, `fetch`, the footprint and the tile
 adapter in tests. A host never passes it.
@@ -773,6 +786,44 @@ adapter in tests. A host never passes it.
   `idle`: none known. `loading`: at least one is loading. `ready`: none loading, and
   at least one not failed. `error`: every known capture failed. One failure
   goes into `errors` and does not stop the others.
+
+## Picking a tile — `probe(lng, lat)` (revision 19)
+
+The mount's one extra member. `probe(lng, lat): SplatProbe | null`, with
+`SplatProbe = { id: string; scans: string[] }`, names the capture whose
+square holds the point, from the captures the layer knows (found in fetched
+tiles and not unloaded since: `SplatStatus.known`, loaded or not). It is
+synchronous and fetches nothing.
+
+- **The square.** A capture covers `captureSizeM × captureSizeM` of its own
+  units about its origin, its sides along its local axes. The point is moved
+  into the capture's local frame by the placement's inverse: its offset from
+  `lngLat` in true metres east and north, rotated by `headingDeg` (local +y is
+  `headingDeg` clockwise from north) and divided by `scale`. It is inside when
+  `|x| ≤ captureSizeM / 2` and `|y| ≤ captureSizeM / 2`. A pure function,
+  `captureAt(splats, lng, lat, sizeM)` in `schema.ts`, beside the reading;
+  the inverse itself is `captureLocal` in `frame.ts`, beside `placeCapture`,
+  so the pick and the drawing share one placement.
+- **On an edge** two squares hold the point; the one whose origin is nearer
+  in true metres wins, ties by `id`. Where scans once overlapped as separate captures (a
+  hand-written `georef.csv`), the same rule picks one.
+- **Nothing there**, or nothing known: `null`.
+- **Where the point is.** The host passes the click's `lngLat`, MapLibre's
+  ground point under the cursor (the map has no terrain). On a pitched view a
+  click on a splat surface above the ground names the tile under the ground
+  point behind it, not necessarily the one the surface belongs to. Picking
+  the splat itself (a GPU or a ray pick against Spark) is out of scope.
+- **The host** (`useMapEngine`'s click handler) probes only while the layer
+  is visible, as it probes sunlight and temperature, and hands the result to
+  `App`. Clicking also does whatever it did before (the tree card, the
+  sunlight and temperature probes); the four are independent.
+- **The panel** shows two lines under the State line, while the layer is
+  visible and after a click: `Tile` — the id, or `none here` for `null` —
+  and, when there is a tile, `Scans` — the names, comma-separated, or
+  `unknown` for `[]`. Hiding the
+  layer clears them. They are `StatLine`s, the panel's existing component, so
+  `ai/VISUAL_DESIGN.md` gains no rule. The pure formatting is
+  `ui/splatPickText.ts`, as `splatStateText.ts` is the State line's.
 
 ## The GeoLibre record — `splatRecord(settings)`
 
@@ -1061,6 +1112,21 @@ results are recorded under *Drawn*. The measurements of *Level of
 detail* (first draw, fps orbiting, memory, how coarse a still view is) are
 repeated with every tile loaded, on desktop and on iOS, and recorded here.
 
+- Revision 19: `schema.test.ts` — `splatOf` reads `scans` (`"A;B"` →
+  `["A", "B"]`, `" A ; B "` trimmed, `""` → `[]`) and rejects a missing
+  `scans`, a non-string, `"A;;B"`, `"A;"` and `"A;B; A"`; `captureAt` — the centre, just
+  inside and just outside each side of an unrotated square, a square at
+  heading 359.38° and scale 1.00013 (a point inside only once rotated), the
+  shared edge of two neighbours (the nearer origin wins, then the id),
+  nearer measured in true metres where the two scales differ, an empty list
+  → `null`. `frame.test.ts` — `captureLocal` undoes `placeCapture`, stretch
+  included. `mount.test.ts` — "exposes exactly its members" lists
+  `probe`; `probe` returns `null` before any tile is fetched, and names the
+  capture and its scans once the fake tile store holds it. `ui/
+  splatPickText.test.ts` — a probe is a tile pick and `null` an empty one,
+  `null` → `none here`, `[]` → `unknown`, names
+  joined by `, `. infra: see `infra/specs/splat-mosaic.md`, revision 3.
+
 ## Documentation changes, with the implementation
 
 - `app/CLAUDE.md` folder map (`splat/`), and the count of three.js layers.
@@ -1115,6 +1181,32 @@ repeated with every tile loaded, on desktop and on iOS, and recorded here.
    camera's ground point is behind the centre, so tiles just behind the
    camera may be drawn while tiles near the horizon are hidden. Measuring
    from the camera's ground point instead is the alternative.
+
+## Changes in revision 19
+
+- **A click names the tile under it, and the scans it was built from**, in
+  the Gaussian splats panel (*Picking a tile*).
+- infra publishes which scans each tile was built from: `georef.csv` gains
+  `SCANS`, the `splats` table a `scans` column, and Martin a `scans`
+  property (`infra/specs/splat-mosaic.md`, revision 3). `splatOf` reads it
+  into `Splat.scans`.
+- `SplatSource` gains `captureSizeM` (100 in `SPLATS`), a dataset fact
+  (rule 8), so the layer knows a capture's square without naming the mosaic.
+- The mount gains `probe(lng, lat)` (the factory table, and
+  `src/lib/mount/specs/spec.md`'s row). It is synchronous and fetches
+  nothing. The host calls it from its click handler while the layer is
+  visible.
+- Unchanged: what loads, what is drawn, the settings, `SplatStatus`.
+- Docs: `src/lib/mount/specs/spec.md` (the row, the click handler's list);
+  `src/lib/tiles/specs/spec.md` (`SplatSource`); `app/CLAUDE.md` folder map
+  (`ui/splatPickText.ts`; `schema.ts` holds `captureAt`); `infra/CLAUDE.md`
+  (the `scans` property in the published interface); a 2026-12-01 entry in
+  `ai/DECISIONS.md`: the scan list is published by infra as a property
+  rather than read by the app from `mosaic.json`, which stays a report; the
+  pick is a ground-point test, not a splat pick.
+- In the browser: with the layer on, a click inside a tile shows its id and
+  scans, matching `mosaic.json`'s `won_by` for it; a click between tiles
+  shows `none here`; hiding the layer clears both lines.
 
 ## Changes in revision 18
 

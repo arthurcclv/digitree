@@ -1,3 +1,10 @@
+/** A clicked tile, by `probe`. See *Picking a tile* in `specs/spec.md`. */
+export interface SplatProbe {
+  id: string;
+  /** Most voxels won first; `[]` when unknown. */
+  scans: string[];
+}
+
 /** What the host shows about the captures. See *The mount* in `specs/spec.md`. */
 export interface SplatStatus {
   state: "idle" | "loading" | "ready" | "error";

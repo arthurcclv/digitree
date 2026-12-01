@@ -60,7 +60,7 @@ fixed for the mount's life. It returns a
 | `mountSunlight` | `{ trees, buildings }` | `SunlightSettings` | `onStatus(SunlightStatus)` | `probe(lng, lat)`, `exportGeoTiff()`, `exportUsd(frame)`, `exportLightUsd(frame)` |
 | `mountTemperature` | — | `TemperatureSettings` | `onStatus(TemperatureStatus)` | `probe(lng, lat)`, `exportGeoTiff()`, `exportUsd(frame)` |
 | `mountAmbientOcclusion` | `{ buildings }` | `{ ao: AmbientOcclusionSettings; extrusion: ShadedExtrusion }` | `onStatus(AoState)` | — |
-| `mountSplat` | `{ splats }` | `SplatSettings` | `onStatus(SplatStatus)` | — |
+| `mountSplat` | `{ splats }` | `SplatSettings` | `onStatus(SplatStatus)` | `probe(lng, lat)` |
 
 `mountSplat` takes a fifth argument, `deps`, which only its tests pass: they
 replace Spark, `fetch`, the footprint and the tile adapter
@@ -147,7 +147,9 @@ layers share. It returns `{ ensureAdded(), dispose() }`:
   wiped the style.
 - Anchoring under labels (`labelsOnTop`). Stacking belongs to the host, and so
   does the list of style-layer ids anchored with the buildings.
-- The click handler: which overlays a click probes, whether it asks the tree
+- The click handler: which overlays a click probes (sunlight and temperature
+  while each is on; the splats' tile while they are on, synchronously,
+  splat spec *Picking a tile*), whether it asks the tree
   mount for a pick (and selects it), and where results go. The tree card's
   popup is the host's too; its hover is the tree mount's own
   (`src/layers/tree/specs/tree-info.md`).
@@ -184,7 +186,7 @@ exempting one is a change to this spec.
    exactly `update`, `prepareSync` and `dispose`, plus the extra members in
    the factory table above (tree: `exportUsd`, `pick`, `select`; sunlight: `probe`,
    `exportGeoTiff`, `exportUsd`, `exportLightUsd`; temperature: `probe`,
-   `exportGeoTiff`, `exportUsd`), and nothing else. A new member is how a host would come
+   `exportGeoTiff`, `exportUsd`; splat: `probe`), and nothing else. A new member is how a host would come
    to push layer-specific state into a layer (a `setUpstreamState`, a
    setter), so adding one means changing that table first.
 9. **The host constructs, wires and names nothing of a layer.**
