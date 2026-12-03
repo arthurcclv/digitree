@@ -81,22 +81,43 @@ scripts/             the splat tools, each an explicit step load.sh never runs:
   splat-table.mjs    those two steps' shared argument parsing, read and write
                      of a whole capture through splat-transform's library,
                      and their voxel grid (its keys, and the way back to x/y/z)
-  splat-mosaic.mjs   every clean/<scan>.ply -> one UTM frame -> 100 m tiles,
+  build-3dgs-tiles.sh
+                     the one command: cleans the scans of original/ that
+                     are new or whose files' SHA-256 changed (stamps in
+                     clean/<scan>.source.json), then the mosaic and
+                     build-lod.sh (--rebuild: everything; --dry-run;
+                     --rehash; --load)
+  source-stamps.mjs  build-3dgs-tiles.sh's stamps: which scans need
+                     cleaning (plan), and a folder's listing (snapshot)
+  file-fingerprint.mjs
+                     a file's size, mtime and SHA-256, the hash reused while
+                     size and mtime match, and an atomic write: the one way
+                     the wrapper, the mosaic and build-lod.sh tell a change
+  scan-folders.mjs   the scans of original/ (its folders) and of clean/ (its
+                     .ply files), in byte order: for the wrapper and mosaic
+  splat-mosaic.mjs   every clean/<scan>.ply with an original/<scan>/ folder
+                     -> one UTM frame -> 100 m tiles,
                      the best scan per 1 m voxel, merged scans only in a
                      column one reaches -> tiles/<tile>.ply,
-                     tiles/mosaic.json, georef.csv
+                     tiles/mosaic.json, georef.csv; incremental: only the
+                     tiles a changed scan reaches (--full: every tile)
   voxel-quality.mjs  the mosaic's per-voxel choice, behind its own seam
                      (name, version, score, choose)
   utm.mjs            WGS 84 <-> UTM, for splat-align and the tests
   ply-header.mjs     a scan's point_cloud.ply georeference and source, and a
                      PLY's body layout: for the mosaic and splat-align.mjs's
                      module choice
-  build-lod.sh       tiles/<tile>.ply (one, several, or --all) -> Spark's
+  build-lod.sh       tiles/<tile>.ply (one, several, the stale ones with no
+                     argument, or every one with --all) -> Spark's
                      build-lod (v2.4.0, in Docker) -> lod/<tile>-lod.rad +
-                     <tile>-lod-<n>.radc, the chunked tree the app draws
+                     <tile>-lod-<n>.radc, the chunked tree the app draws,
+                     + <tile>-lod.stamp.json; --adopt stamps old ones;
+                     every file it leaves is the operator's, not root's
+  lod-stamp.mjs      build-lod.sh's tree stamps: check and write
 specs/               specs for the scripts (process-splat.md, splat-align.md,
                      scanners.md,
-                     splat-mosaic.md, voxel-quality.md, build-lod.md),
+                     splat-mosaic.md, voxel-quality.md, build-lod.md,
+                     build-3dgs-tiles.md),
                      network-access.md for who can reach Martin and files,
                      and files-http2.md for files' HTTPS listener
 test/                fixture CSVs and run.sh, the loader's test suite, which
@@ -104,7 +125,8 @@ test/                fixture CSVs and run.sh, the loader's test suite, which
                      (+ splat-align-scene.mjs, its scan generator);
                      voxel-quality.sh (+ voxel-quality-cases.mjs);
                      splat-mosaic.sh (+ splat-mosaic-scene.mjs, its PLY
-                     writer and reader); build-lod.sh; then the serving
+                     writer and reader); build-lod.sh; build-3dgs-tiles.sh
+                     (stub steps); then the serving
                      config's: files.sh (files' CORS on both listeners,
                      HTTP/2 over HTTPS, the certificate's three cases and
                      a pair nginx rejects, on the pinned nginx) and
@@ -121,16 +143,22 @@ data/custom/         optional drop-in CSVs, loaded as kind = 'custom'
 data/3dgs/           splat captures and georef.csv (gitignored):
                      original/<scan>/ as delivered (+ an operator's
                      process_splat_config.json), clean/<scan>.ply as
-                     aligned and cleaned (+ .align.json), tiles/<tile>.ply as
+                     aligned and cleaned (+ .align.json, .source.json),
+                     tiles/<tile>.ply as
                      merged (+ mosaic.json), lod/<tile>-lod.rad and
-                     -lod-<n>.radc as drawn
+                     -lod-<n>.radc as drawn (+ -lod.stamp.json)
 ```
 
 Commands (run from `infra/`): `./load.sh` does everything, `./test/run.sh` runs
 the loader against fixtures in a scratch database. The splat tools run from
-here too, in this order — `./scripts/process-splat.sh <scan>` per scan,
-`node scripts/splat-mosaic.mjs`, `./scripts/build-lod.sh --all`, then
-`./load.sh`. The two `.sh` tools find `data/` from their own location; the `.mjs` tools take their default paths
+here too. `original/` is the single control point: add, replace or delete a
+scan's folder there, then `./scripts/build-3dgs-tiles.sh --load`, which
+cleans only the new and changed scans and runs the mosaic and
+`build-lod.sh`, each rebuilding only the tiles and trees that change.
+By hand the order is `./scripts/process-splat.sh <scan>` per scan,
+`node scripts/splat-mosaic.mjs`, `./scripts/build-lod.sh`, then
+`./load.sh`. The three `.sh` tools (`process-splat.sh`, `build-lod.sh`,
+`build-3dgs-tiles.sh`) find `data/` from their own location; the `.mjs` tools take their default paths
 relative to the working directory, so they must run from here. `docker compose down` stops
 it; `docker compose down -v` also discards the database volume, which is the
 right way to start over.
@@ -181,7 +209,8 @@ right way to start over.
     writes. A scan that needs other
     settings records them there, not in a command line;
   - `data/3dgs/tiles/` and `data/3dgs/georef.csv` are `splat-mosaic.mjs`'s,
-    rewritten whole from every `clean/<scan>.ply` (`specs/splat-mosaic.md`);
+    built from every `clean/<scan>.ply` whose `original/<scan>/` exists
+    (`specs/splat-mosaic.md`);
   - `data/3dgs/lod/` is `build-lod.sh`'s, derived from `tiles/`
     (`specs/build-lod.md`).
   `data/3dgs/source/` and `control_points.csv`, from before the mosaic, are
@@ -217,7 +246,12 @@ right way to start over.
   any version but 3.10.x. Its spec is `specs/process-splat.md`.
 - **The mosaic reads PLY itself, never through splat-transform**, so the
   negation above never reaches it. Its tiles are fixed to the UTM grid, not
-  to the data, and a run is byte-identical for the same clean scans. Which
+  to the data, and a run is byte-identical for the same clean scans. A run
+  is incremental, rebuilding only the tiles a changed, added or removed scan
+  reaches, by the fingerprints in the previous `mosaic.json`, and must write
+  byte for byte what `--full` would: anything a tile's bytes depend on
+  beyond its scans belongs in `mosaic.json`'s `settings`, which force a full
+  run when they change. Which
   scan wins a voxel is `voxel-quality.mjs`'s alone, among the candidates
   the mosaic gives it: in a column a merged scan reaches, merged scans only
   (each scan's `type` is its config's, required, never defaulted). A change

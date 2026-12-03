@@ -88,6 +88,10 @@ data/3dgs/original/<scan>/   one folder per scan, as delivered — read-only
 data/3dgs/clean/<scan>.ply   the scans as cleaned — written only by process-splat.sh
 data/3dgs/clean/<scan>.align.json
                              what the align step did to that .ply
+data/3dgs/clean/<scan>.source.json, <scan>.source.pending
+                             not this script's: build-3dgs-tiles.sh's record
+                             of the original it cleaned from
+                             (specs/build-3dgs-tiles.md)
 ```
 
 `splat-mosaic.mjs` reads every `clean/<scan>.ply`. The rule "never modify

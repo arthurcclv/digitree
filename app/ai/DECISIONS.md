@@ -6,6 +6,98 @@ new entry — the old one stays, marked superseded.
 
 ---
 
+## 2026-12-02 — `build-lod.sh`: no argument builds the stale trees, `--all` every tree; its files are the operator's
+
+**Decision.** (`build-lod.md` revision 7, `build-3dgs-tiles.md` revision 2.)
+- With no argument `build-lod.sh` builds the stale trees and prunes `lod/`
+  (was `--all`); `--all` builds every tree (was `--all --force`); `--force`
+  is gone. The everyday run is the short one.
+- Every file it leaves in `lod/` belongs to the user who ran it, with their
+  umask's mode: the container `chown`s what it wrote, and a run first hands
+  over root-owned files from earlier versions in one container run. Before,
+  Spark's tool ran as root and its 10,000-odd files could not be changed,
+  nor deleted without `rm -f` or `sudo`.
+
+**Rules out.** Running the container as the host user instead (its cached
+compiler volume is root's, and cargo writes to it); keeping `--force` as an
+alias.
+
+**Revisit if** a habit of typing `--all` for a routine run proves costly —
+it now rebuilds every tree, hours on the full data set.
+
+---
+
+## 2026-12-02 — `original/` decides which scans are served; one command brings everything in line
+
+**Decision.**
+- **`data/3dgs/original/` is the single control point** (`splat-mosaic.md`
+  revision 5). The mosaic's scans are the clean files whose original folder
+  exists; a clean file without one is left out, as if removed, instead of
+  failing the run. Removing a scan is deleting its folder.
+- **`scripts/build-3dgs-tiles.sh`** (`build-3dgs-tiles.md` revision 1) finds
+  the scans to clean itself: new (no clean file) or changed (a file added,
+  deleted, or with another SHA-256), against a source stamp,
+  `clean/<scan>.source.json`, it writes after each clean. Size and mtime only
+  decide whether to hash a file again; `--rehash` hashes them all. Then it
+  runs the mosaic and `build-lod.sh` (the stale trees). It adds no processing.
+- A clean file with no stamp is taken as current (`adopted`), so upgrading
+  cleans nothing. A clean that did not finish leaves a `.source.pending`
+  marker, so it is never taken as current.
+- **One fingerprint, three tools.** The wrapper's source stamps, the
+  mosaic's scan fingerprints and `build-lod.sh`'s tree stamps share
+  `scripts/file-fingerprint.mjs` (streamed SHA-256, the hash reused while
+  size and mtime match, atomic writes), and the wrapper and the mosaic share
+  `scripts/scan-folders.mjs` for what counts as a scan. The node code of the
+  two `.sh` tools lives in `.mjs` modules (`source-stamps.mjs`,
+  `lod-stamp.mjs`), not in strings inside the scripts.
+
+**Rules out.** Naming scans on the command line; the wrapper deleting the
+clean files of a removed scan (they cannot be remade without the original);
+detecting a change to a tool, which `--rebuild` covers.
+
+**Revisit if** a scan needs a one-off `process-splat.sh` flag often enough to
+belong on the wrapper's command line, or the originals stop being read-only
+so that hashing on every size or mtime change becomes too slow.
+
+---
+
+## 2026-12-01 — The mosaic and the LoD trees rebuild only what changed
+
+**Decision.**
+- **The mosaic is incremental by default** (`splat-mosaic.md` revision 4).
+  A tile depends only on the scans that reach it, so a run rebuilds the
+  tiles a changed, added or removed scan reaches (or whose file is gone)
+  and leaves every other tile untouched. `--full` forces a full run, and a
+  run is full anyway with no usable previous `mosaic.json` or when its
+  `settings` (revision, quality module, minimum tile size, ground
+  constants) changed.
+- **The guarantee is byte-identity with a full run**: tiles, `georef.csv`
+  and `mosaic.json`. That is what makes it safe as the default, and what
+  the tests check after every kind of change.
+- **A scan's fingerprint** is its clean file's SHA-256, type, EPSG and
+  offset. Size and mtime only gate the hash (unchanged size and mtime
+  reuse the recorded hash), so a `process-splat.sh` re-run to the same bytes
+  rebuilds nothing, and a changed file is never missed by trusting mtime
+  alone. `mosaic.json` (revision 3) carries the fingerprints, each scan's
+  tiles and each tile's `kept_by` and `bytes`; the tile header keeps
+  revision 2, so the tiles themselves did not change.
+- **Each LoD tree has a stamp** (`build-lod.md` revision 6) of its tile's
+  size, mtime and hash and the tool's tag and method; `--all` builds only
+  stale trees, `--all --force` all of them, and `--adopt` stamps trees
+  built before, once, rather than rebuilding them all.
+
+**Rules out.** Keeping the per-tile buckets or a per-voxel candidate table
+between runs (disk the size of the clean scans again); trusting mtimes
+alone (copies to the tile server need not keep them); incremental
+`process-splat.sh`, which is already one scan at a time.
+
+**Revisit if** a run spends most of its time reading unchanged scans for
+one of their tiles (then index each scan by tile), or if a tile ever
+depends on anything beyond its own scans (neighbour smoothing, a shared
+ground), which would widen the tiles a change reaches.
+
+---
+
 ## 2026-12-01 — A clicked tile names its scans; infra publishes them
 
 **Decision.**

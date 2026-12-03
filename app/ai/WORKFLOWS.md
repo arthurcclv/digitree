@@ -275,9 +275,11 @@ The layer is reachable as
 
 The captures are the 100 m tiles of infra's mosaic, each placed from its row
 of `infra/data/3dgs/georef.csv`, which `node scripts/splat-mosaic.mjs`
-writes (`infra/README.md`). After adding or re-cleaning a scan, rebuild the
-mosaic and then the trees (`./scripts/build-lod.sh --all`) before
-`./load.sh`. `./load.sh` prints each tile's placement and rejects a bad row,
+writes (`infra/README.md`). `infra/data/3dgs/original/` decides which scans
+are served: after adding, replacing or deleting a scan's folder there, run
+`./scripts/build-3dgs-tiles.sh --load`, which cleans only the new and
+changed scans, rebuilds only the tiles and trees the change reaches, and
+says what it rebuilt. `./load.sh` prints each tile's placement and rejects a bad row,
 so start there if a tile is missing; `infra/data/3dgs/tiles/mosaic.json` says
 which scan won how many voxels of each tile. Then, at z15+ over
 a capture, turn on **Gaussian splats → Captures** and check:

@@ -129,6 +129,6 @@ fi
 if [ "$splats_ok" = 0 ]; then
   echo
   echo "error: the splat captures did not load (see above); the trees did." >&2
-  echo "Rebuild data/3dgs/georef.csv (node scripts/splat-mosaic.mjs, then ./scripts/build-lod.sh --all) and re-run ./load.sh." >&2
+  echo "Rebuild data/3dgs/georef.csv (./scripts/build-3dgs-tiles.sh) and re-run ./load.sh." >&2
   exit 1
 fi

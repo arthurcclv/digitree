@@ -425,7 +425,7 @@ printf '\n%s passed, %s failed\n' "$pass" "$fail"
 # (specs/network-access.md, specs/files-http2.md). load tests load.sh's own
 # certificate check and summary, with a stub docker.
 suites_ok=1
-for suite in process-splat splat-align voxel-quality splat-mosaic build-lod \
+for suite in process-splat splat-align voxel-quality splat-mosaic build-lod build-3dgs-tiles \
              files compose load; do
   printf '\n== %s ==\n' "$suite"
   ./test/$suite.sh || suites_ok=0

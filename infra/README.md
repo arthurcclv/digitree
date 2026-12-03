@@ -273,21 +273,41 @@ owning its own folder:
 | step | writes | spec |
 | --- | --- | --- |
 | `./scripts/process-splat.sh <scan>` | `data/3dgs/clean/<scan>.ply` (+ `.align.json`): one scan, aligned and cleaned | `specs/process-splat.md`, `specs/splat-align.md` |
-| `node scripts/splat-mosaic.mjs` | `data/3dgs/tiles/<tile>.ply` (+ `mosaic.json`) and `data/3dgs/georef.csv`: every clean scan in one frame, in 100 m tiles, the best scan per 1 m voxel | `specs/splat-mosaic.md`, `specs/voxel-quality.md` |
-| `./scripts/build-lod.sh --all` | `data/3dgs/lod/<tile>-lod.rad` + `<tile>-lod-<n>.radc`: each tile's paged LoD tree | `specs/build-lod.md` |
+| `node scripts/splat-mosaic.mjs` | `data/3dgs/tiles/<tile>.ply` (+ `mosaic.json`) and `data/3dgs/georef.csv`: every clean scan in one frame, in 100 m tiles, the best scan per 1 m voxel; only the tiles whose scans changed are rebuilt | `specs/splat-mosaic.md`, `specs/voxel-quality.md` |
+| `./scripts/build-lod.sh` | `data/3dgs/lod/<tile>-lod.rad` + `<tile>-lod-<n>.radc` (+ `-lod.stamp.json`): each tile's paged LoD tree; only the trees whose tile changed are rebuilt (`--all`: every tree) | `specs/build-lod.md` |
 
 All of them are **gitignored**. None is required: with no `georef.csv` the
 `splats` table is empty and the map shows no splats.
 
 The splat tools live in `scripts/` and, like everything here, run from
-`infra/`. To add a scan:
+`infra/`. **`data/3dgs/original/` is the single control point**: to add a
+scan, copy its folder there; to change one, replace its files (a new capture,
+a new `process_splat_config.json`); to remove one, delete its folder. Then:
 
-1. copy its scan folder into `data/3dgs/original/`;
-2. clean it with `./scripts/process-splat.sh <scan>`;
-3. rebuild the mosaic with `node scripts/splat-mosaic.mjs` (every tile, from
-   every clean scan);
-4. rebuild the trees with `./scripts/build-lod.sh --all`;
-5. run `./load.sh`.
+```bash
+./scripts/build-3dgs-tiles.sh --dry-run   # optional: what would be cleaned
+./scripts/build-3dgs-tiles.sh --load
+```
+
+It finds the scans that are new (no clean file) or changed (a file added,
+deleted, or with another SHA-256 than when it was last cleaned, recorded in
+`clean/<scan>.source.json`), cleans only those with
+`./scripts/process-splat.sh`, then runs `node scripts/splat-mosaic.mjs`,
+which rebuilds only the tiles a new, changed or removed scan reaches, and
+`./scripts/build-lod.sh`, which builds only the trees whose tile changed,
+and with `--load` finishes with `./load.sh`. A scan whose folder is
+gone is left out of the mosaic; its clean files stay until you delete them
+(`rm data/3dgs/clean/<scan>.*`). `--rebuild` cleans every scan and rebuilds
+every tile and tree, for after a change to a tool; `--rehash` hashes every
+original file, not only those whose size or mtime changed. The spec is
+`specs/build-3dgs-tiles.md`.
+
+The steps can still be run by hand, in that order; each says what it
+rebuilt. After upgrading to the stamped trees (`build-lod.md` revision 6),
+run `./scripts/build-lod.sh --adopt` once, so the trees already built are not
+all rebuilt to learn they were current. The first `build-3dgs-tiles.sh` run
+takes every scan already cleaned as current (`adopted`) and hashes its
+originals once; it cleans none of them.
 
 A tile without its `lod/<tile>-lod.rad` fails the splat load. `./load.sh`
 ends by restarting both Martin and the files service: on Docker Desktop for
@@ -408,8 +428,16 @@ surface once per scan, one through the other. `splat-mosaic.mjs` instead
 keeps, in each 1 m voxel, the splats of the one scan of best quality there:
 
 ```bash
-node scripts/splat-mosaic.mjs
+node scripts/splat-mosaic.mjs          # only the tiles whose scans changed
+node scripts/splat-mosaic.mjs --full   # every tile
 ```
+
+A run compares each scan's fingerprint (its clean file's size, mtime and
+SHA-256, its type and offset) with the previous run's `mosaic.json`, and
+rebuilds only the tiles a changed, added or removed scan reaches, reading
+only the scans that reach them. It is a full run anyway with no previous
+`mosaic.json`, or when the quality module, the minimum tile size or the
+ground's constants changed.
 
 Every delivered scan is stored in its UTM zone less its header's offset, x
 east and y north, so moving it into the zone is a translation by that offset.
@@ -474,15 +502,23 @@ the app pins (v2.4.0), in a Rust container, so it needs only Docker, plus
 `node` (to read the header it wrote):
 
 ```bash
-./scripts/build-lod.sh --all                   # every tile, then lod/ pruned to them
+./scripts/build-lod.sh                         # every stale tile, then lod/ pruned to them
+./scripts/build-lod.sh --all                   # every tile, stale or not, then lod/ pruned
 ./scripts/build-lod.sh 32651-352600-2770000    # tiles/<tile>.ply → lod/<tile>-lod.rad + -lod-<n>.radc
+./scripts/build-lod.sh --adopt                 # once: stamp the trees built before stamps
 ```
+
+Every file it leaves in `lod/` is yours, not the container's root, with your
+umask's mode, so you can change or delete it; a run first hands over any
+root-owned files left by earlier versions, and says how many.
 
 The first run compiles the tool (about a minute, cached in a Docker volume).
 A tree is about 1.5× its tile's splats, in chunk files of 64K. Re-run it
 after rebuilding the mosaic: it replaces each header and its chunks, removes
 chunks a new tree no longer has, and with `--all` removes the trees of tiles
-that are gone.
+that are gone. Each tree's `<tile>-lod.stamp.json` records the tile (size,
+mtime, SHA-256) and the tool it was built from: a run with no argument skips
+a tree whose stamp still matches, and `--all` builds every tree regardless.
 
 **Placement.** The loader places each tile from its row of `georef.csv`:
 origin `(OFFSETX, OFFSETY)` in the row's UTM zone, the tile's centre; facing

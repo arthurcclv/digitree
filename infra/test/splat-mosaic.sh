@@ -66,14 +66,17 @@ mk_scan() {
   echo "{\"props\": $props, \"splats\": $splats}" | node test/splat-mosaic-scene.mjs -- "$root/clean/$scan.ply"
 }
 
-# mosaic <root> [env…]: the real script on <root>, with the stub unless the
-# caller sets SPLATS_QUALITY_MODULE itself, and every tile kept (the scenes
-# are a few splats each) unless it sets SPLATS_MIN_TILE_SPLATS.
+# mosaic <root> [env… | --option…]: the real script on <root>, with the stub
+# unless the caller sets SPLATS_QUALITY_MODULE itself, and every tile kept
+# (the scenes are a few splats each) unless it sets SPLATS_MIN_TILE_SPLATS.
+# An argument starting with -- goes to the script, the rest to env.
 mosaic() {
   local root=$1; shift
+  local envs=() opts=() a
+  for a in "$@"; do case $a in --*) opts+=("$a") ;; *) envs+=("$a") ;; esac; done
   env SPLATS_ORIGINAL_DIR="$root/original" SPLATS_CLEAN_DIR="$root/clean" \
     SPLATS_TILES_DIR="$root/tiles" SPLATS_GEOREF="$root/georef.csv" \
-    SPLATS_QUALITY_MODULE="$work/stub.mjs" SPLATS_MIN_TILE_SPLATS=1 "$@" node scripts/splat-mosaic.mjs 2>&1
+    SPLATS_QUALITY_MODULE="$work/stub.mjs" SPLATS_MIN_TILE_SPLATS=1 "${envs[@]}" node scripts/splat-mosaic.mjs "${opts[@]}" 2>&1
 }
 
 # tile_read <tile.ply> <JS expression over r = { header, comments, props, splats }>
@@ -82,6 +85,8 @@ tile_read() { node test/splat-mosaic-scene.mjs -- --read "$1" | node -e '
     const r = JSON.parse(s); console.log(eval(process.argv[1]));
   });' -- "$2"; }
 sums() { (cd "$1" && find . -type f | sort | xargs shasum -a 256); }
+# mosaic.json less its scans' mtime_ns, which only a copy that keeps mtimes shares.
+no_mtime() { node -e 'const m = require(process.argv[1]); for (const s of m.scans) delete s.mtime_ns; console.log(JSON.stringify(m))' "$1"; }
 
 # The scene. A at offset (352650, 2770050, 27), B at (352660, 2770040, 26):
 # no datum, so H = z + 27 for A and z + 26 for B. Every splat's f_dc_0 is
@@ -181,7 +186,7 @@ expect "order: A's splats in file order, then B's" \
 case_ "mosaic.json"
 m() { node -e 'const m = require(process.argv[1]); console.log(eval(process.argv[2]))' "$R/tiles/mosaic.json" "$1"; }
 expect "names the method, the ground's constants, and no datum" \
-  "$(m '[m.revision, m.quality.name, m.quality.version, m.ground.bin_m, m.ground.peak_fraction, m.epsg, "datum_m" in m].join(" ")')" "2 stub 7 0.1 0.2 32651 false"
+  "$(m '[m.revision, m.quality.name, m.quality.version, m.ground.bin_m, m.ground.peak_fraction, m.epsg, "datum_m" in m].join(" ")')" "3 stub 7 0.1 0.2 32651 false"
 expect "per scan: splats, kept, voxels won" "$(m 'm.scans.map(s => [s.scan, s.splats, s.kept, s.voxels_won].join(":")).join(" ")')" "A:9:7:6 B:6:2:2"
 expect "per tile: splats, voxels, contested, won by" \
   "$(m 'm.tiles.map(t => [t.id, t.splats, t.voxels, t.contested_voxels, JSON.stringify(t.won_by)].join(":")).join(" ")')" \
@@ -255,7 +260,10 @@ R2=$work/reversed
 mk_scan "$R2" B 32651 352660 2770040 26 "$B_SPLATS"
 mk_scan "$R2" A 32651 352650 2770050 27 "$A_SPLATS"
 mosaic "$R2" > /dev/null
-expect "  and so is a run with the scans written in the other order" "$(sums "$R2/tiles")" "$(sums "$R/tiles")"
+# mosaic.json records each scan's mtime, which differs between the two
+# directories; everything else in it, and every tile, is the same.
+expect "  and so is a run with the scans written in the other order" "$(sums "$R2/tiles" | grep -v mosaic.json; no_mtime "$R2/tiles/mosaic.json")" \
+  "$(sums "$R/tiles" | grep -v mosaic.json; no_mtime "$R/tiles/mosaic.json")"
 
 case_ "heights: no datum"
 R3=$work/heights
@@ -376,6 +384,173 @@ if out=$(mosaic "$X" SPLATS_QUALITY_MODULE="$work/bad-choose.mjs"); then bad "fa
 fi
 expect "  and removes the tiles/ it made" "$([ -e "$X/tiles" ] && echo present || echo absent)" absent
 
+# Four tiles along E, all at offset (352650, 2770050, 0): T0 352600, T1
+# 352700, T2 352800, T3 352900. P reaches T0 and T1, Q T1 (winning the voxel
+# it shares with P), S T2. After each
+# change, the incremental run must write exactly what a --full run writes
+# over a copy of the same inputs (cp -a keeps the mtimes mosaic.json records).
+case_ "incremental runs"
+RI=$work/incr
+mk_scan "$RI" P 32651 352650 2770050 0 '[{"x": 0, "y": 0, "z": 1}, {"x": 60, "y": 0, "z": 1}]'
+mk_scan "$RI" Q 32651 352650 2770050 0 '[{"x": 60, "y": 0, "z": 1, "dc0": 0.9}, {"x": 70, "y": 0, "z": 1}]'
+mk_scan "$RI" S 32651 352650 2770050 0 '[{"x": 160, "y": 0, "z": 1}]'
+TI() { echo "$RI/tiles/32651-35${1}00-2770000.ply"; }
+full_n=0
+# same_as_full <label>: a --full run over a copy of $RI's inputs writes the same.
+same_as_full() {
+  full_n=$((full_n + 1))
+  local F=$work/incr-full-$full_n
+  mkdir -p "$F"; cp -a "$RI/original" "$RI/clean" "$F/"
+  mosaic "$F" --full > /dev/null || { bad "$1" "the full run failed"; return; }
+  expect "$1" "$(sums "$F/tiles"; cat "$F/georef.csv")" "$(sums "$RI/tiles"; cat "$RI/georef.csv")"
+}
+# mtimes <tile digits…>: each tile's mtime, to show which were left alone.
+mtimes() { for t in "$@"; do stat -c %y "$(TI "$t")"; done; }
+incr() { out=$(mosaic "$RI" "$@") || { echo "$out"; echo "the incremental mosaic failed unexpectedly" >&2; exit 1; }; }
+mi() { node -e 'const m = require(process.argv[1]); console.log(eval(process.argv[2]))' "$RI/tiles/mosaic.json" "$1"; }
+
+incr
+expect_contains "the first run is full: there is no mosaic.json" "$out" "full run: no previous $RI/tiles/mosaic.json"
+expect "mosaic.json: each scan's fingerprint and tiles" \
+  "$(mi 'm.scans.map(s => [s.scan, s.bytes, /^\d+$/.test(s.mtime_ns), s.sha256.length, s.tiles.join("+")].join(":")).join(" ")')" \
+  "P:$(stat -c %s "$RI/clean/P.ply"):true:64:32651-352600-2770000+32651-352700-2770000 Q:$(stat -c %s "$RI/clean/Q.ply"):true:64:32651-352700-2770000 S:$(stat -c %s "$RI/clean/S.ply"):true:64:32651-352800-2770000"
+expect "  each tile's bytes and kept_by, and its settings" \
+  "$(mi 'm.tiles.map(t => [t.bytes, JSON.stringify(t.kept_by)].join(":")).join(" ") + " " + m.settings.min_tile_splats + " " + m.settings.quality.name')" \
+  "$(stat -c %s "$(TI 26)"):{\"P\":1} $(stat -c %s "$(TI 27)"):{\"Q\":2} $(stat -c %s "$(TI 28)"):{\"S\":1} 1 stub"
+
+sleep 0.01
+before=$(mtimes 26 27 28)
+incr
+expect_contains "nothing changed: an incremental run that rebuilds nothing" "$out" "0 tiles to rebuild, 3 kept as they were"
+expect_contains "  and reads no scan" "$out" "read 0 scans: "
+expect "  every tile left alone" "$(mtimes 26 27 28)" "$before"
+same_as_full "  and it writes what a full run writes"
+
+cp "$RI/clean/Q.ply" "$work/q.ply"; mv "$work/q.ply" "$RI/clean/Q.ply"
+old_mtime=$(mi 'm.scans[1].mtime_ns')
+incr
+expect_contains "Q rewritten with the same bytes is unchanged" "$out" "changed [], added [], removed [], 3 unchanged"
+expect_contains "  nothing is rebuilt" "$out" "tiles rebuilt: none"
+expect "  only its mtime_ns is updated" "$([ "$(mi 'm.scans[1].mtime_ns')" != "$old_mtime" ] && echo updated)" updated
+same_as_full "  and it writes what a full run writes"
+
+mk_scan "$RI" U 32651 352650 2770050 0 '[{"x": 170, "y": 0, "z": 1}]'
+before=$(mtimes 26 27)
+incr
+expect_contains "U added in T2: an incremental run" "$out" "added [U]"
+expect_contains "  rebuilds T2 alone" "$out" "tiles rebuilt: 32651-352800-2770000;"
+expect_contains "  reads U, and S, which reaches T2, but not P or Q" "$out" "read 2 scans: U, S"
+expect "  T0 and T1 left alone" "$(mtimes 26 27)" "$before"
+same_as_full "  and it writes what a full run writes"
+
+mk_scan "$RI" Q 32651 352650 2770050 0 '[{"x": 260, "y": 0, "z": 1}]'
+before=$(mtimes 26 28)
+incr
+expect_contains "Q moved from T1 to T3: changed" "$out" "changed [Q]"
+expect_contains "  rebuilds T1 and T3" "$out" "tiles rebuilt: 32651-352700-2770000, 32651-352900-2770000;"
+expect_contains "  reads Q, and P for T1" "$out" "read 2 scans: Q, P"
+expect "  T0 and T2 left alone" "$(mtimes 26 28)" "$before"
+same_as_full "  and it writes what a full run writes"
+
+echo '{"version": 1, "type": "aerial"}' > "$RI/original/Q/process_splat_config.json"
+incr
+expect_contains "Q's type changed: changed, its tile rebuilt" "$out" "tiles rebuilt: 32651-352900-2770000;"
+same_as_full "  and it writes what a full run writes"
+
+rm "$(TI 26)"
+before=$(mtimes 27 28 29)
+incr
+expect_contains "T0 deleted by hand: it alone is rebuilt" "$out" "tiles rebuilt: 32651-352600-2770000;"
+expect "  the others left alone" "$(mtimes 27 28 29)" "$before"
+same_as_full "  and it writes what a full run writes"
+
+rm "$RI/clean/U.ply"
+incr
+expect_contains "U removed: T2 is rebuilt from S" "$out" "removed [U]"
+expect_contains "  read S only" "$out" "read 1 scans: S"
+same_as_full "  and it writes what a full run writes"
+rm "$RI/clean/S.ply"
+incr
+expect_contains "S removed: T2, which only it reached, is removed" "$out" "removed: 32651-352800-2770000"
+expect "  its .ply is gone" "$([ -e "$(TI 28)" ] && echo present || echo absent)" absent
+same_as_full "  and it writes what a full run writes"
+
+# original/ decides (revision 5): Q's folder gone, its clean file kept.
+mv "$RI/original/Q" "$work/Q-original"
+incr
+expect_contains "Q's original folder gone: Q is removed" "$out" "removed [Q]"
+expect_contains "  and printed as ignored" "$out" "ignored, no original folder: Q"
+expect "  its clean file is kept" "$([ -e "$RI/clean/Q.ply" ] && echo present || echo absent)" present
+same_as_full "  and it writes what a full run without Q writes"
+mv "$work/Q-original" "$RI/original/Q"
+incr
+expect_contains "Q's folder back: Q is added again" "$out" "added [Q]"
+same_as_full "  and it writes what a full run writes"
+mkdir "$RI/original/N"
+incr
+expect_contains "an original folder without a clean file: not cleaned yet" "$out" "not cleaned yet: N"
+expect_contains "  and not in the mosaic" "$out" "0 tiles to rebuild"
+rmdir "$RI/original/N"
+
+incr --full
+expect_contains "--full makes a full run" "$out" "full run: --full"
+incr SPLATS_MIN_TILE_SPLATS=2
+expect_contains "a changed SPLATS_MIN_TILE_SPLATS makes a full run" "$out" "full run: the settings changed"
+incr
+sed 's/version = 7/version = 8/' "$work/stub.mjs" > "$work/stub8.mjs"
+incr SPLATS_QUALITY_MODULE="$work/stub8.mjs"
+expect_contains "a changed quality version makes a full run" "$out" "full run: the settings changed"
+incr
+node -e 'const f = process.argv[1], m = require(f); m.revision = 2; require("fs").writeFileSync(f, JSON.stringify(m))' "$RI/tiles/mosaic.json"
+incr
+expect_contains "a revision 2 mosaic.json makes a full run" "$out" "full run: the previous mosaic.json is revision 2, not 3"
+if out=$(mosaic "$RI" --incremental); then bad "an unknown option is refused" "the mosaic succeeded"; else
+  expect_contains "an unknown option is refused" "$out" "unknown argument '--incremental'"
+fi
+
+# The same name and version as the stub, so the run stays incremental, but
+# choose fails on the one tile it rebuilds.
+sed 's/^export function choose(scores) {/export function choose(scores) { return [];/' "$work/stub.mjs" > "$work/stub-fails.mjs"
+before=$(sums "$RI/tiles"; cat "$RI/georef.csv")
+mk_scan "$RI" V 32651 352650 2770050 0 '[{"x": 5, "y": 0, "z": 1}]'
+if out=$(mosaic "$RI" SPLATS_QUALITY_MODULE="$work/stub-fails.mjs"); then bad "a failed incremental run" "the mosaic succeeded"; else
+  expect_contains "a failed incremental run fails" "$out" "stub: choose returned [] for 1 candidates"
+fi
+expect "  and leaves the previous mosaic byte for byte" "$(sums "$RI/tiles"; cat "$RI/georef.csv")" "$before"
+
+# A tile under the minimum (3) that a new scan brings over it, and back.
+case_ "incremental runs: dropped tiles"
+RI=$work/incr-dropped
+mosaic_min3() { out=$(mosaic "$RI" SPLATS_MIN_TILE_SPLATS=3 "$@") || { echo "$out"; exit 1; }; }
+same_as_full() {
+  full_n=$((full_n + 1))
+  local F=$work/incr-full-$full_n
+  mkdir -p "$F"; cp -a "$RI/original" "$RI/clean" "$F/"
+  mosaic "$F" --full SPLATS_MIN_TILE_SPLATS=3 > /dev/null || { bad "$1" "the full run failed"; return; }
+  expect "$1" "$(sums "$F/tiles"; cat "$F/georef.csv")" "$(sums "$RI/tiles"; cat "$RI/georef.csv")"
+}
+mk_scan "$RI" D 32651 352650 2770050 0 '[{"x": 0, "y": 0, "z": 1}, {"x": 10, "y": 0, "z": 1}, {"x": 20, "y": 0, "z": 1},
+  {"x": 100, "y": 0, "z": 1}, {"x": 110, "y": 0, "z": 1}]'
+mosaic_min3
+mk_scan "$RI" E 32651 352650 2770050 0 '[{"x": 120, "y": 0, "z": 1}]'
+mosaic_min3
+expect_contains "E brings T1 to 3 splats: rebuilt and kept" "$out" "tiles rebuilt: 32651-352700-2770000;"
+expect "  in georef.csv" "$(tail -n +2 "$RI/georef.csv" | cut -d, -f1 | tr '\n' ' ')" "32651-352600-2770000 32651-352700-2770000 "
+same_as_full "  and it writes what a full run writes"
+rm "$RI/clean/E.ply"
+mosaic_min3
+expect "E removed: T1 is dropped again" "$(node -e 'console.log(JSON.stringify(require(process.argv[1]).dropped_tiles))' "$RI/tiles/mosaic.json")" \
+  '[{"id":"32651-352700-2770000","splats":2}]'
+same_as_full "  and it writes what a full run writes"
+mosaic_min3
+expect_contains "nothing changed: the kept tile and the dropped one are both kept as they were" "$out" "0 tiles to rebuild, 2 kept as they were"
+expect_contains "  and the closing line counts the same" "$out" "tiles rebuilt: none; 2 kept as they were"
+mk_scan "$RI" D 32651 352650 2770050 0 '[{"x": 0, "y": 0, "z": 1}, {"x": 10, "y": 0, "z": 1}, {"x": 30, "y": 0, "z": 1},
+  {"x": 100, "y": 0, "z": 1}, {"x": 110, "y": 0, "z": 1}]'
+mosaic_min3
+expect_contains "D, the only scan, changed: no scan is unchanged, so the run is full" "$out" "full run: no scan is unchanged"
+same_as_full "  and it writes what a full run writes"
+
 case_ "refusals"
 rejects() {
   local label=$1 root=$2 needle=$3
@@ -386,7 +561,11 @@ rejects() {
 X=$work/zones; mk_scan "$X" A 32651 352650 2770050 27 '[{"x": 0, "y": 0, "z": 0}]'; mk_scan "$X" B 32650 352650 2770050 27 '[{"x": 0, "y": 0, "z": 0}]'
 rejects "scans in two UTM zones" "$X" "the scans are in 2 CRSs (A EPSG:32651, B EPSG:32650)"
 X=$work/orphan; mk_scan "$X" A 32651 352650 2770050 27 '[{"x": 0, "y": 0, "z": 0}]'; rm -r "$X/original/A"
-rejects "a clean scan without its original" "$X" "A: $X/clean/A.ply has no scan folder"
+rejects "only a clean scan without its original: no scans" "$X" "no scan with both a clean file in $X/clean and a folder in $X/original"
+expect_contains "  and A printed as ignored" "$out" "ignored, no original folder: A"
+X=$work/orphan-ok; mk_scan "$X" A 32651 352650 2770050 27 '[{"x": 0, "y": 0, "z": 0}]'; mk_scan "$X" B 32651 352650 2770050 27 '[{"x": 1, "y": 0, "z": 0}]'; rm -r "$X/original/B"
+if out=$(mosaic "$X"); then ok "a clean scan without its original is left out, and the run succeeds"; else bad "a clean scan without its original is left out, and the run succeeds" "$out"; fi
+expect "  the mosaic has A only" "$(node -e 'console.log(require(process.argv[1]).scans.map(s => s.scan).join(" "))' "$X/tiles/mosaic.json")" "A"
 X=$work/noply; mk_scan "$X" A 32651 352650 2770050 27 '[{"x": 0, "y": 0, "z": 0}]'; rm "$X/original/A/point_cloud.ply"
 rejects "an original without its point_cloud.ply" "$X" "A: no point_cloud.ply in $X/original/A"
 X=$work/spz; mk_scan "$X" A 32651 352650 2770050 27 '[{"x": 0, "y": 0, "z": 0}]'; mv "$X/original/A/point_cloud.ply" "$X/original/A/point_cloud.spz"
@@ -412,7 +591,7 @@ X=$work/semicolon-later; mk_scan "$X" A 32651 352650 2770050 27 '[{"x": 0, "y": 
 mk_scan "$X" "B;C" 32651 352650 2770050 27 '[{"x": 0, "y": 0, "z": 0}]'
 rejects "  checked for every scan before any is opened" "$X" "B;C: a scan name may not hold ';'"
 X=$work/empty; mkdir -p "$X/clean"
-rejects "no clean scans" "$X" "no cleaned scans in $X/clean"
+rejects "no clean scans" "$X" "no scan with both a clean file in $X/clean"
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

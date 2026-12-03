@@ -1,6 +1,18 @@
 # Spec — `splat-mosaic.mjs`: every cleaned scan, in one frame, cut into 100 m tiles, the best scan per voxel
 
-Status: **revision 3, approved 2026-12-01**:
+Status: **revision 5, approved 2026-12-02**: `original/`
+decides which scans are in the mosaic. A `clean/<scan>.ply` whose
+`original/<scan>/` folder is gone is left out, as if removed, instead of
+failing the run. Written with `build-3dgs-tiles.md` revision 1. See
+*Changes from revision 4*. **Revision 4, approved 2026-12-01**: a run is **incremental**: it
+rebuilds only the tiles a new, changed or removed scan reaches, and keeps
+every other tile as the previous run wrote it, byte for byte; the result
+is byte-identical to a full run over the same inputs. `--full` forces a
+full run. `mosaic.json` (revision 3) records what that needs: each scan's
+fingerprint and the tiles it reaches, each tile's splats kept by scan, and
+the run's settings. See *Incremental runs* and *Changes from revision 3*.
+Written with `build-lod.md` revision 6, whose `--all` builds only the trees
+whose tile changed. **Revision 3, approved 2026-12-01**:
 `georef.csv` gains `SCANS`, the scans each tile was built from, which the
 loader stores and Martin publishes as `scans`, for the app's click-to-name
 (splat layer spec revision 19). See *Changes from revision 2*. **Revision 2,
@@ -102,11 +114,22 @@ always be rebuilt from `original/`.
 These are variables for the same reason as the other tools' directories: the
 test suite points the real script at a scratch directory.
 
-There are no options. The tile size (100 m), the voxel size (1 m), the
+There is one option, **`--full`** (revision 4), which rebuilds every tile
+instead of only those that changed (*Incremental runs*); anything else on
+the command line is refused. It changes how much work a run does, never
+what it writes. The tile size (100 m), the voxel size (1 m), the
 smallest tile (10,000 splats) and the quality method are fixed. Changing one is a spec change, so every run of a
 given revision gives the same mosaic.
 
-**The scans in the mosaic** are every `clean/<scan>.ply`. Each one must have
+**The scans in the mosaic** (revision 5) are every `clean/<scan>.ply` whose
+`original/<scan>/` folder exists: `original/` is the single control point.
+A clean file without its original folder is left out of the run, as if it
+had been removed, and the run prints `ignored, no original folder: <scan>,
+…`; it does not fail. A scan in `original/` without a clean file is not in
+the mosaic either (it has not been cleaned yet), and the run prints `not
+cleaned yet: <scan>, …`. Both lines list names in byte order and are
+printed only when non-empty. Neither file is deleted: `clean/` is
+`process-splat.sh`'s. Each scan in the mosaic must have
 `original/<scan>/point_cloud.ply` with a georeferenced header (`comment epsg`,
 `offsetx`, `offsety`, `offsetz`, read by `ply-header.mjs`). The cleaned file
 does not carry the header: splat-transform drops comments. The align step
@@ -116,13 +139,13 @@ frame. A header is read from the file's first 64 KB, which holds the
 delivered headers many times over; one that does not end within them is
 not found. The mosaic fails, naming the scan, on:
 
-- a clean scan with no original folder, no `point_cloud.ply`, an original
+- a scan with no `point_cloud.ply` in its original folder, an original
   in another of `process-splat.sh`'s formats (`point_cloud.spz`, …, which
   carry no georeference), or a header without the georeference;
 - scans that do not all name the same EPSG. Within one UTM zone the move into
   the common frame is a pure translation (below). Across zones it is not, and
   that is out of scope;
-- no clean scans at all;
+- no scan with both a clean file and an original folder;
 - a scan without a type (*Scan types*).
 
 ## Scan types
@@ -205,7 +228,84 @@ The grid is fixed in the zone, not to the data:
   splats reach under about 4.5 m, and a few reach further.
 
 Because the grid is fixed, adding a scan or re-cleaning one can change only
-the voxels it reaches. Every other voxel keeps its winner.
+the voxels it reaches. Every other voxel keeps its winner. And because the
+selection and the ground are decided per tile from that tile's splats
+alone, a tile is a function of the scans that reach it and nothing else:
+that is what lets a run rebuild only some tiles (*Incremental runs*).
+
+## Incremental runs
+
+Revision 4. On 42 scans (39 GB cleaned) and 95 tiles (27 GB), rebuilding
+every tile for one new scan, and then every tile's LoD tree, takes hours.
+A tile depends only on the scans that reach it (*Tiles and voxels*), so a
+run rebuilds only the tiles whose scans changed.
+
+**The guarantee.** An incremental run writes exactly what a full run over
+the same inputs would: every tile `.ply`, `georef.csv` and `mosaic.json`
+byte for byte. It only does less work. A tile it does not rebuild is left
+in place, untouched (same bytes, same mtime).
+
+**A scan's fingerprint** is what the mosaic reads of it:
+
+| field | from |
+| --- | --- |
+| `bytes`, `mtime_ns` | `clean/<scan>.ply`'s size and modification time |
+| `sha256` | `clean/<scan>.ply`'s content |
+| `type` | its `process_splat_config.json` (*Scan types*) |
+| `epsg`, `offset` | `original/<scan>/point_cloud.ply`'s header |
+
+The `sha256` is computed only when it might have changed: a scan whose
+`bytes` and `mtime_ns` equal the previous run's keeps the previous
+`sha256`; any other scan's file is hashed. So a scan `process-splat.sh` re-ran
+to the same bytes (its runs are byte-identical, `process-splat.md`) is
+**unchanged**, and only its `mtime_ns` is updated in `mosaic.json`.
+
+**Against the previous run**, every scan is one of:
+
+- **unchanged**: in both runs, with equal `sha256`, `type`, `epsg` and
+  `offset`;
+- **changed**: in both runs, with any of those different;
+- **added**: in this run only;
+- **removed**: in the previous run only.
+
+**The tiles to rebuild** are the union of:
+
+- every tile a changed or removed scan reached in the previous run
+  (`mosaic.json`'s `scans[].tiles`, which lists kept and dropped tiles);
+- every tile a changed or added scan reaches now, which is learned by
+  bucketing it (*How it runs*);
+- every tile the previous `mosaic.json` kept whose `tiles/<tile>.ply` is
+  missing, or whose size is not that the previous run wrote (`bytes` in its
+  row): a tile edited or lost by hand is rebuilt, not trusted.
+
+Every other tile, kept or dropped, is **unchanged**: its row in
+`mosaic.json` (and its `dropped_tiles` entry) is carried over as it was,
+and its `.ply` is not opened.
+
+**A full run** is made, as before revision 4, when:
+
+- `--full` is given;
+- there is no previous `tiles/mosaic.json`, or it cannot be read, or its
+  `revision` is not this one's (so the first run after this change is full);
+- the previous run's `settings` differ from this run's: the mosaic
+  `revision`, the quality module's `name` and `version`, `MIN_TILE_SPLATS`
+  and the ground's `bin_m` and `peak_fraction`. Any of these can change
+  every tile;
+- no scan is unchanged.
+
+The run says which it made, and why when it is full.
+
+**Nothing to do.** A run in which every scan is unchanged and no tile file
+is missing rebuilds no tile. It still rewrites `mosaic.json` and
+`georef.csv` (the same bytes but for updated `mtime_ns`), so it is cheap and
+its report is current.
+
+**Which scans are read.** Bucketing reads every changed and added scan,
+and every unchanged scan that reached a tile to rebuild in the previous
+run; only those splats that fall in a tile to rebuild are written to a
+bucket. An unchanged scan that reaches no tile to rebuild is not opened at
+all (its header and config are still read, for its fingerprint). A scan
+is read whole when it is read: a clean scan is not indexed by tile.
 
 ## The selection
 
@@ -391,18 +491,37 @@ Numbers are written in their shortest exact form (JavaScript's
 
 ```json
 {
-  "revision": 2,
+  "revision": 3,
+  "settings": { "revision": 3, "quality": { "name": "coverage-sharpness", "version": 1 }, "min_tile_splats": 10000, "ground": { "bin_m": 0.1, "peak_fraction": 0.2 } },
   "quality": { "name": "coverage-sharpness", "version": 1 },
   "ground": { "bin_m": 0.1, "peak_fraction": 0.2 },
   "epsg": 32651,
-  "scans": [{ "scan": "KY0917A", "type": "ground", "offset": [352619.57, 2770018.47, 26.36], "splats": 7123456, "kept": 3011223, "voxels_won": 812345 }],
-  "tiles": [{ "id": "32651-352600-2770000", "splats": 1834221, "voxels": 61234, "contested_voxels": 20412, "merged_columns": 3120, "excluded_voxels": 412, "won_by": { "KY0917A": 40211, "KY0917C": 21023 },
+  "scans": [{ "scan": "KY0917A", "type": "ground", "epsg": 32651, "offset": [352619.57, 2770018.47, 26.36],
+              "bytes": 455678912, "mtime_ns": "1764567890123456789", "sha256": "9f2c…",
+              "splats": 7123456, "kept": 3011223, "voxels_won": 812345,
+              "tiles": ["32651-352500-2769800", "32651-352600-2770000"] }],
+  "tiles": [{ "id": "32651-352600-2770000", "splats": 1834221, "bytes": 51358463, "voxels": 61234, "contested_voxels": 20412, "merged_columns": 3120, "excluded_voxels": 412,
+              "won_by": { "KY0917A": 40211, "KY0917C": 21023 }, "kept_by": { "KY0917A": 1203110, "KY0917C": 631111 },
               "ground": { "ground_m": 24.98731, "bin_splats": 98213, "peak_m": 25.0, "peak_splats": 101554, "lowest_m": 22.43 } }],
   "dropped_tiles": [{ "id": "32651-352500-2769800", "splats": 52 }],
   "ground_steps": [{ "tiles": ["32651-352600-2770000", "32651-352700-2770000"], "step_m": 0.12 }],
   "totals": { "splats_in": 0, "splats_kept": 0, "splats_dropped": 0, "voxels": 0, "contested_voxels": 0, "merged_columns": 0, "excluded_voxels": 0, "largest_ground_step_m": 0.12 }
 }
 ```
+
+Revision 3 of `mosaic.json` (mosaic spec revision 4) adds what an
+incremental run reads back (*Incremental runs*): `settings`, compared whole
+with the previous run's (so `quality` and `ground` are in it as well as at
+the top level, where revision 2's readers find them: the duplicate is on
+purpose, and the two always agree); each scan's
+fingerprint (`epsg`, `bytes`, `mtime_ns` as a decimal string of
+nanoseconds, since it exceeds a double's exact range, and `sha256` in hex)
+and `tiles`, every tile it reaches, kept or dropped, sorted by id; and each
+kept tile's `bytes`, its `.ply`'s size, and `kept_by`, the splats each scan
+kept in it, whose sum is the tile's `splats` and from which each scan's
+`kept` is summed. A scan's `voxels_won` is likewise the sum of its
+`won_by` over the tiles. The report says nothing of whether the run was
+incremental: an incremental and a full run write the same file.
 
 `contested_voxels` are the ones with more than one candidate in them, which is
 where the selection made a choice. `voxels` counts the voxels with a
@@ -435,7 +554,17 @@ failed run leaves no `tiles/` either. A tile that no longer exists is removed fr
 `tiles/`. `lod/` is `build-lod.sh`'s, and the mosaic does
 not touch it.
 
-**Reported on stdout**: the scans, and for each scan its type, splats in and kept;
+In an incremental run (revision 4) the swap moves aside only the tiles it
+rebuilt or removed, plus `mosaic.json`; every unchanged tile stays where it
+is, untouched, through the swap and through a failure. A `.ply` in `tiles/`
+that is in neither run's `mosaic.json` (a stray, not the mosaic's) is
+removed as before, by every run.
+
+**Reported on stdout**: whether the run is full (and why) or incremental;
+in an incremental run, the scans changed, added and removed, the number
+unchanged, the scans whose splats it read, and the tiles rebuilt (by id),
+kept as they were (a count) and removed (by id);
+the scans, and for each scan its type, splats in and kept;
 the number of tiles, voxels, contested voxels, merged columns and excluded
 voxels; each tile's ground; the
 tiles dropped and their splats; the largest step between neighbouring
@@ -463,6 +592,14 @@ stops at 2²⁴ (about 16.7 M) entries.
    each scan in name order, each of its splats in file order, keeping those
    whose voxel that scan won. The count is known before the header is
    written, because the winners are chosen first.
+
+In an incremental run (revision 4), step 0 reads the previous
+`mosaic.json` and every scan's fingerprint, and decides the tiles to
+rebuild (*Incremental runs*); step 1 buckets only the scans that reach them,
+and only their splats in them; step 2 runs for those tiles only. The
+unchanged tiles' rows come from the previous report, and the ground steps,
+the scans' totals and the totals are computed over all tiles, as in a full
+run.
 
 Splats in a cleaned scan are not assumed to be sorted by position.
 
@@ -619,10 +756,33 @@ PLYs with real georeferenced headers in `original/` and cleaned copies in
   module whose `choose` returns no index, leaves no `tiles/`;
 - **refusals**: a scan with no `process_splat_config.json`, one whose config
   has no `type`, and one whose `type` is `"drone"`, each named, with no
-  `tiles/` made and the previous mosaic untouched; mixed EPSG, a clean scan without its original folder,
-  without its `point_cloud.ply`, with a `point_cloud.spz` in its place, or
+  `tiles/` made and the previous mosaic untouched; mixed EPSG, a scan whose original folder has no
+  `point_cloud.ply`, with a `point_cloud.spz` in its place, or
   without a georeferenced header, a layout missing a property or with SH > 0, and no
-  clean scans.
+  scan with both a clean file and an original folder;
+- **original/ decides** (revision 5): a clean scan without its original
+  folder is left out and printed as ignored, and the run succeeds; after a
+  run with it, deleting its original folder makes the next run incremental
+  with it under `removed`, its clean file still in place, and the result
+  byte-identical to a full run without it; an original folder without a
+  clean file is printed as not cleaned yet.
+
+- **incremental** (revision 4): over a scene of scans in several tiles,
+  after a full run, each of these runs incrementally, and its `tiles/`,
+  `georef.csv` and `mosaic.json` are byte-identical to a `--full` run over
+  the same inputs in a second directory: a scan added; a scan changed (its
+  splats moved, so it leaves one tile and enters another); a scan removed
+  (a tile only it reached disappears); a scan's `type` changed; a scan
+  re-written with the same bytes (no tile rebuilt, only its `mtime_ns`
+  updated); a kept tile's `.ply` deleted by hand (only it is rebuilt); and
+  a tile dropped under `MIN_TILE_SPLATS` that the change brings over it,
+  and back. In each, the tiles not rebuilt keep their mtime, the stdout
+  names exactly the tiles rebuilt and the scans read: a scan that reaches
+  none of them is not among them. A run is full, saying why, with `--full`, with
+  no `mosaic.json`, with a `revision: 2` one, and with
+  `SPLATS_MIN_TILE_SPLATS` or the quality module's `version` changed. An
+  unknown option is refused. A failed incremental run (a quality module that
+  fails on a rebuilt tile) leaves the previous mosaic byte for byte.
 
 `test/voxel-quality.sh` covers the real metric (its own spec). The suites of
 `process-splat.sh`, `build-lod.sh` and the loader change with their specs:
@@ -652,6 +812,42 @@ and every `georef*.csv` fixture gains the column. In `app/`,
   the PLY's georeference), 2026-10-21 (`source/`) and 2026-10-20 (placed from
   control points), and the datum groups' entry (`altitude_m` = `OFFSETZ −
   datum`).
+
+## Changes from revision 4
+
+- The scans in the mosaic are the clean files whose original folder exists.
+  Before, a clean file without its original folder failed the run; now it is
+  left out and printed, so deleting a scan's original folder is how a scan is
+  removed. To the incremental run such a scan is removed like any other.
+- The run prints the scans it ignored and the original scans not yet
+  cleaned. Nothing else in the output changes; `mosaic.json` stays
+  revision 3.
+
+## Changes from revision 3
+
+- **Incremental runs** (*Incremental runs*): a run rebuilds only the tiles
+  that a changed, added or removed scan reaches, or whose file is missing,
+  and keeps the rest untouched; the output is byte-identical to a full run.
+  `--full` forces a full run, and a run is full anyway on any change to the
+  settings, or with no usable previous `mosaic.json`.
+- **`mosaic.json` revision 3** adds `settings`, each scan's fingerprint and
+  `tiles`, and each tile's `bytes` and `kept_by` (*Output contract*). The
+  tile header keeps `revision 2` and the tiles' bytes do not change, so the
+  first (full) run after this change rewrites the same tiles, and
+  `build-lod.sh --adopt` stamps their existing trees instead of rebuilding
+  them (`build-lod.md` revision 6).
+- **The swap** leaves unchanged tiles in place (*Output contract*).
+- `process-splat.sh` is unchanged: it is already one scan at a time, so
+  only new or changed scans need it.
+- Tests: *incremental* (*Tests*).
+- Docs: `infra/CLAUDE.md` (the mosaic's line in the layout block, the
+  commands, and the mosaic rule: a run is incremental and byte-identical to
+  a full one), `infra/README.md` and `app/ai/WORKFLOWS.md` (adding or
+  re-cleaning a scan: `process-splat.sh` on that scan, the mosaic, then
+  `build-lod.sh --all`, each doing only what changed), and a 2026-12-01
+  entry in `app/ai/DECISIONS.md` recording incremental runs, the fingerprint
+  (why size and mtime gate the hash rather than replace it), and why the
+  guarantee is byte-identity with a full run.
 
 ## Changes from revision 2
 
@@ -741,9 +937,10 @@ and every `georef*.csv` fixture gains the column. In `app/`,
 - **Page pool.** If the tiles starve Spark's pool (on iOS first) (*The app*), the
   options are to pass a larger `maxPagedSplats`, or to make tiles larger.
   Both are spec changes.
-- **Partial rebuilds.** Every run rebuilds every tile. Rebuilding only the
-  tiles a changed scan reaches would save time, at the cost of a stored
-  per-voxel candidate table.
+- **Reading only a scan's affected tiles.** An incremental run still
+  streams each scan it reads whole, even an unchanged one of which it needs
+  one tile. A per-scan index of byte ranges by tile (or the buckets kept
+  between runs) would cut that, at the cost of disk. Measure first.
 
 ## Out of scope
 

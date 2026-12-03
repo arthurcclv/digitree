@@ -3,7 +3,13 @@
 // only. The spec is specs/splat-mosaic.md; which scan is best is
 // voxel-quality.mjs's, behind the seam in specs/voxel-quality.md.
 //
-//   node scripts/splat-mosaic.mjs        # from infra/
+//   node scripts/splat-mosaic.mjs          # from infra/; only the tiles that changed
+//   node scripts/splat-mosaic.mjs --full   # every tile
+//
+// A run is incremental: against the previous run's mosaic.json, it rebuilds
+// only the tiles a changed, added or removed scan reaches (or whose file is
+// gone), and leaves every other tile untouched. What it writes is byte for
+// byte what a full run would (specs/splat-mosaic.md, *Incremental runs*).
 //
 // Reads every data/3dgs/clean/<scan>.ply and, for its frame, the header of
 // data/3dgs/original/<scan>/point_cloud.ply, and for its type that folder's
@@ -12,14 +18,19 @@
 // replacing the previous mosaic whole, or leaving it as it was on a failure.
 import {
   closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync,
-  renameSync, rmSync, unlinkSync, writeFileSync, writeSync,
+  renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { georeference, layout } from './ply-header.mjs';
 import { readType } from './process-splat-config.mjs';
+import { fingerprint } from './file-fingerprint.mjs';
+import { byteOrder, cleanScans, originalScans } from './scan-folders.mjs';
 
+// The tile header's revision: the tiles' bytes are unchanged since it, so it
+// stays. mosaic.json's own revision is REPORT_REVISION.
 const MOSAIC_REVISION = 2;
+const REPORT_REVISION = 3;
 const TILE_M = 100;
 const HALF_M = TILE_M / 2;
 const COLUMNS = TILE_M * TILE_M; // 1 m voxel columns in a tile
@@ -77,6 +88,9 @@ try {
 }
 
 async function main() {
+  const args = process.argv.slice(2);
+  for (const a of args) if (a !== '--full') throw new Error(`unknown argument '${a}' (usage: node scripts/splat-mosaic.mjs [--full])`);
+  const forceFull = args.includes('--full');
   if (!(Number.isInteger(MIN_TILE_SPLATS) && MIN_TILE_SPLATS > 0)) {
     throw new Error(`SPLATS_MIN_TILE_SPLATS is '${process.env.SPLATS_MIN_TILE_SPLATS}'; it must be a positive integer`);
   }
@@ -85,12 +99,18 @@ async function main() {
     if (quality[k] === undefined) throw new Error(`${QUALITY} does not export ${k}`);
   }
 
-  // The scans: every clean/<scan>.ply, in byte order. A leading '.' is a
-  // temporary file of process-splat.sh's, not a scan.
-  const names = existsSync(CLEAN)
-    ? readdirSync(CLEAN).filter((f) => f.endsWith('.ply') && !f.startsWith('.')).map((f) => f.slice(0, -4)).sort(byteOrder)
-    : [];
-  if (names.length === 0) throw new Error(`no cleaned scans in ${CLEAN} (run ./scripts/process-splat.sh <scan> first)`);
+  // The scans: every clean/<scan>.ply whose original/<scan>/ folder exists,
+  // in byte order (revision 5): original/ is the single control point, so a
+  // clean file whose folder is gone is left out, as if removed. A leading '.'
+  // is a temporary file of process-splat.sh's, not a scan.
+  const cleaned = cleanScans(CLEAN);
+  const originals = originalScans(ORIGINAL);
+  const names = cleaned.filter((n) => originals.includes(n));
+  const ignored = cleaned.filter((n) => !originals.includes(n));
+  const uncleaned = originals.filter((n) => !cleaned.includes(n));
+  if (ignored.length) console.log(`    ignored, no original folder: ${ignored.join(', ')}`);
+  if (uncleaned.length) console.log(`    not cleaned yet: ${uncleaned.join(', ')}`);
+  if (names.length === 0) throw new Error(`no scan with both a clean file in ${CLEAN} and a folder in ${ORIGINAL} (run ./scripts/build-3dgs-tiles.sh)`);
 
   // georef.csv's SCANS lists scan names ';'-separated and unquoted
   // (specs/splat-mosaic.md, *Output contract*): refuse a name that could not
@@ -103,7 +123,6 @@ async function main() {
 
   const scans = [];
   for (const scan of names) {
-    if (!existsSync(join(ORIGINAL, scan))) throw new Error(`${scan}: ${join(CLEAN, scan)}.ply has no scan folder in ${ORIGINAL}`);
     const geo = await georeference(ORIGINAL, scan);
     // Every scan's type, before any splat is read: there is no default.
     const config = join(ORIGINAL, scan, 'process_splat_config.json');
@@ -119,7 +138,7 @@ async function main() {
     if ([...ply.props.keys()].some((p) => p.startsWith('f_rest_'))) {
       throw new Error(`${scan}: ${path} carries spherical harmonics beyond degree 0, which the mosaic does not support`);
     }
-    scans.push({ scan, type, path, ply, epsg: geo.epsg, offset: geo.offset, kept: 0, voxelsWon: 0 });
+    scans.push({ scan, type, path, ply, epsg: geo.epsg, offset: geo.offset });
   }
   const epsgs = [...new Set(scans.map((s) => s.epsg))];
   if (epsgs.length > 1) {
@@ -128,24 +147,92 @@ async function main() {
   // The common frame: the one UTM zone, heights ellipsoidal as RTK gave them.
   const epsg = epsgs[0];
 
+  // 0. Against the previous run: each scan's fingerprint, and the tiles to
+  // rebuild (specs/splat-mosaic.md, *Incremental runs*).
+  const settings = {
+    revision: REPORT_REVISION,
+    quality: { name: quality.name, version: quality.version },
+    min_tile_splats: MIN_TILE_SPLATS,
+    ground: { bin_m: GROUND_BIN_M, peak_fraction: GROUND_PEAK_FRACTION },
+  };
+  const { prev, why } = previousRun(settings, forceFull);
+  const prevScans = new Map((prev?.scans ?? []).map((p) => [p.scan, p]));
+  for (const s of scans) {
+    const p = prevScans.get(s.scan);
+    // The hash is read again only when the size or mtime says it might differ.
+    ({ bytes: s.bytes, mtime_ns: s.mtimeNs, sha256: s.sha256 } = fingerprint(s.path, p));
+    s.status = !p ? 'added'
+      : p.sha256 === s.sha256 && p.type === s.type && p.epsg === s.epsg && JSON.stringify(p.offset) === JSON.stringify(s.offset)
+        ? 'unchanged' : 'changed';
+  }
+  const removed = [...prevScans.keys()].filter((n) => !scans.some((s) => s.scan === n)).sort(byteOrder);
+  let full = !prev;
+  let reason = why;
+  if (!full && !scans.some((s) => s.status === 'unchanged')) { full = true; reason = 'no scan is unchanged'; }
+
   made = mkdirSync(TILES, { recursive: true });
   work = mkdtempSync(join(TILES, '.mosaic-'));
   console.log(`==> ${scans.length} scans, EPSG:${epsg}; ${TILE_M} m tiles, 1 m voxels, quality ${quality.name} v${quality.version}`);
 
-  // 1. Bucket: each scan once, into (tile, scan) files.
+  // 1. Bucket: each scan read once, into (tile, scan) files. A full run reads
+  // every scan; an incremental one the changed and added scans whole, then
+  // the unchanged scans that reach a tile to rebuild, for those tiles only.
   const tiles = new Map(); // tile key → { i, j, id, buckets: Map(scan index → bucket path) }
-  scans.forEach((s, si) => bucket(s, si, epsg, tiles));
+  const carried = new Map(); // tile id → its previous row, kept as it was
+  const carriedDropped = [];
+  const read = [];
+  if (full) {
+    console.log(`    full run: ${reason}`);
+    scans.forEach((s, si) => { s.tiles = bucket(s, si, epsg, tiles, null); read.push(s.scan); });
+  } else {
+    const rebuild = new Set(); // tile ids
+    for (const n of removed) for (const id of prevScans.get(n).tiles) rebuild.add(id);
+    for (const s of scans) if (s.status === 'changed') for (const id of prevScans.get(s.scan).tiles) rebuild.add(id);
+    for (const t of prev.tiles) {
+      const f = join(TILES, `${t.id}.ply`);
+      if (!existsSync(f) || statSync(f).size !== t.bytes) rebuild.add(t.id);
+    }
+    scans.forEach((s, si) => {
+      if (s.status === 'unchanged') return;
+      s.tiles = bucket(s, si, epsg, tiles, null);
+      read.push(s.scan);
+      for (const id of s.tiles) rebuild.add(id);
+    });
+    const keys = new Set([...rebuild].map(keyOfId));
+    scans.forEach((s, si) => {
+      if (s.status !== 'unchanged') return;
+      s.tiles = prevScans.get(s.scan).tiles;
+      if (!s.tiles.some((id) => rebuild.has(id))) return;
+      bucket(s, si, epsg, tiles, keys);
+      read.push(s.scan);
+    });
+    for (const t of prev.tiles) if (!rebuild.has(t.id)) carried.set(t.id, t);
+    for (const t of prev.dropped_tiles) if (!rebuild.has(t.id)) carriedDropped.push(t);
+    const names = (status) => scans.filter((s) => s.status === status).map((s) => s.scan);
+    console.log(`    incremental run: changed [${names('changed').join(', ')}], added [${names('added').join(', ')}], removed [${removed.join(', ')}], ${names('unchanged').length} unchanged`);
+    console.log(`    ${rebuild.size} tiles to rebuild, ${carried.size + carriedDropped.length} kept as they were`);
+  }
+  console.log(`    read ${read.length} scans: ${read.join(', ')}`);
 
   // 2. Per tile: score, choose, write.
   // A tile under MIN_TILE_SPLATS is dropped: no file, no row, in no count.
-  const all = [...tiles.values()].sort((a, b) => byteOrder(a.id, b.id));
-  const keptTiles = [], report = [], dropped = [];
-  for (const t of all) {
+  const built = [...tiles.values()].sort((a, b) => byteOrder(a.id, b.id));
+  const written = [], dropped = [...carriedDropped];
+  const rows = new Map(carried);
+  for (const t of built) {
     const row = writeTile(t, scans, quality, epsg);
     if (row.dropped) dropped.push({ id: t.id, splats: row.splats });
-    else { keptTiles.push(t); report.push(row); }
+    else { written.push(t.id); rows.set(t.id, row); }
   }
-  const steps = groundSteps(keptTiles, report);
+  const report = [...rows.values()].sort((a, b) => byteOrder(a.id, b.id));
+  dropped.sort((a, b) => byteOrder(a.id, b.id));
+  const steps = groundSteps(report);
+
+  // Each scan's kept and voxels won, summed over every tile's.
+  for (const s of scans) {
+    s.kept = 0; s.voxelsWon = 0;
+    for (const t of report) { s.kept += t.kept_by[s.scan] ?? 0; s.voxelsWon += t.won_by[s.scan] ?? 0; }
+  }
 
   // The run's report and the tiles' georeference.
   const totals = {
@@ -159,11 +246,15 @@ async function main() {
     largest_ground_step_m: steps.length ? Math.max(...steps.map((p) => p.step_m)) : null,
   };
   const mosaic = {
-    revision: MOSAIC_REVISION,
+    revision: REPORT_REVISION,
+    settings,
     quality: { name: quality.name, version: quality.version },
     ground: { bin_m: GROUND_BIN_M, peak_fraction: GROUND_PEAK_FRACTION },
     epsg,
-    scans: scans.map((s) => ({ scan: s.scan, type: s.type, offset: s.offset, splats: s.ply.count, kept: s.kept, voxels_won: s.voxelsWon })),
+    scans: scans.map((s) => ({
+      scan: s.scan, type: s.type, epsg: s.epsg, offset: s.offset, bytes: s.bytes, mtime_ns: s.mtimeNs, sha256: s.sha256,
+      splats: s.ply.count, kept: s.kept, voxels_won: s.voxelsWon, tiles: [...s.tiles].sort(byteOrder),
+    })),
     tiles: report,
     dropped_tiles: dropped,
     ground_steps: steps,
@@ -172,16 +263,24 @@ async function main() {
   writeFileSync(join(work, 'mosaic.json'), `${JSON.stringify(mosaic, null, 2)}\n`);
   // georef.csv is staged beside its destination, so that every rename of the
   // swap stays on one filesystem.
-  const rows = keptTiles.map((t, k) => [t.id, `${t.id}.ply`, epsg, t.i * TILE_M + HALF_M, t.j * TILE_M + HALF_M, 0, report[k].ground.ground_m, scansOf(report[k].won_by)].join(','));
+  const csv = report.map((t) => {
+    const { i, j } = gridOfId(t.id);
+    return [t.id, `${t.id}.ply`, epsg, i * TILE_M + HALF_M, j * TILE_M + HALF_M, 0, t.ground.ground_m, scansOf(t.won_by)].join(',');
+  });
   mkdirSync(dirname(GEOREF), { recursive: true });
   staged = join(dirname(GEOREF), `.${basename(GEOREF)}.${process.pid}`);
-  writeFileSync(staged, ['SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ,SCANS', ...rows, ''].join('\n'));
+  writeFileSync(staged, ['SplatID,File,EPSG,OFFSETX,OFFSETY,OFFSETZ,GROUNDZ,SCANS', ...csv, ''].join('\n'));
 
   // 3. Swap.
-  swap(keptTiles);
+  const before = prev ? prev.tiles.map((t) => t.id) : [];
+  swap(written, new Set(carried.keys()));
 
+  if (!full) {
+    const gone = before.filter((id) => !rows.has(id));
+    console.log(`    tiles rebuilt: ${written.length ? written.join(', ') : 'none'}; ${carried.size + carriedDropped.length} kept as they were; removed: ${gone.length ? gone.join(', ') : 'none'}`);
+  }
   for (const s of scans) console.log(`    ${s.scan} (${s.type}): ${s.ply.count} splats, ${s.kept} kept (${s.voxelsWon} voxels won)`);
-  console.log(`    ${keptTiles.length} tiles, ${totals.voxels} voxels (${totals.contested_voxels} contested), ${totals.merged_columns} merged columns (${totals.excluded_voxels} voxels excluded); ${totals.splats_kept} of ${totals.splats_in} splats kept`);
+  console.log(`    ${report.length} tiles, ${totals.voxels} voxels (${totals.contested_voxels} contested), ${totals.merged_columns} merged columns (${totals.excluded_voxels} voxels excluded); ${totals.splats_kept} of ${totals.splats_in} splats kept`);
   if (dropped.length) {
     console.log(`    ${dropped.length} tiles under ${MIN_TILE_SPLATS} splats dropped, ${totals.splats_dropped} splats: ${dropped.map((t) => `${t.id} (${t.splats})`).join(', ')}`);
   }
@@ -192,20 +291,59 @@ async function main() {
   console.log(`    wrote ${TILES}/<tile>.ply, ${join(TILES, 'mosaic.json')} and ${GEOREF}`);
 }
 
+// The previous run's mosaic.json, if an incremental run can build on it;
+// otherwise why not.
+function previousRun(settings, forceFull) {
+  if (forceFull) return { why: '--full' };
+  const path = join(TILES, 'mosaic.json');
+  if (!existsSync(path)) return { why: `no previous ${path}` };
+  let prev;
+  try { prev = JSON.parse(readFileSync(path, 'utf8')); } catch (e) { return { why: `cannot read ${path}: ${e.message}` }; }
+  if (prev?.revision !== REPORT_REVISION) return { why: `the previous mosaic.json is revision ${prev?.revision}, not ${REPORT_REVISION}` };
+  if (JSON.stringify(prev.settings) !== JSON.stringify(settings)) {
+    return { why: `the settings changed (${JSON.stringify(prev.settings)} → ${JSON.stringify(settings)})` };
+  }
+  if (!Array.isArray(prev.scans) || !Array.isArray(prev.tiles) || !Array.isArray(prev.dropped_tiles)) {
+    return { why: `the previous mosaic.json lacks scans, tiles or dropped_tiles` };
+  }
+  return { prev };
+}
+
+// A tile's id, its published name: <EPSG>-<E0>-<N0>, its south-west corner.
+// Its key (tileKey) is the in-memory name, cheaper in the bucketing loop;
+// gridOfId and keyOfId lead back from the id.
+function tileId(epsg, i, j) {
+  return `${epsg}-${i * TILE_M}-${j * TILE_M}`;
+}
+
+// A tile id's grid indices.
+function gridOfId(id) {
+  const [, e0, n0] = id.match(/^\d+-(-?\d+)-(-?\d+)$/) ?? [];
+  if (e0 === undefined) throw new Error(`'${id}' is not a tile id`);
+  return { i: Number(e0) / TILE_M, j: Number(n0) / TILE_M };
+}
+
+function keyOfId(id) {
+  const { i, j } = gridOfId(id);
+  return tileKey(i, j);
+}
+
 // The old tiles and mosaic.json aside into the work directory, the new ones
-// in, georef.csv over the old one last. On any failure the new files are
+// in, georef.csv over the old one last. The tiles an incremental run kept as
+// they were (`unchanged`) are never moved. On any failure the new files are
 // removed and the old ones moved back, so the previous mosaic stands.
-function swap(keptTiles) {
+function swap(written, unchanged) {
   const aside = join(work, 'previous');
   mkdirSync(aside);
   const movedAside = [], placed = [];
   try {
     for (const f of readdirSync(TILES)) {
       if (f.startsWith('.') || !(f.endsWith('.ply') || f === 'mosaic.json')) continue;
+      if (unchanged.has(f.slice(0, -4)) && f.endsWith('.ply')) continue;
       renameSync(join(TILES, f), join(aside, f));
       movedAside.push(f);
     }
-    for (const f of [...keptTiles.map((t) => `${t.id}.ply`), 'mosaic.json']) {
+    for (const f of [...written.map((id) => `${id}.ply`), 'mosaic.json']) {
       renameSync(join(work, f), join(TILES, f));
       placed.push(f);
     }
@@ -220,7 +358,10 @@ function swap(keptTiles) {
 
 // Streams one scan, moving each splat into the common frame in double
 // precision and appending it, in its tile's frame, to its (tile, scan) bucket.
-function bucket(s, si, epsg, tiles) {
+// With `only` (a set of tile keys), splats in any other tile are not written.
+// Returns the ids of every tile the scan reaches, written or not.
+function bucket(s, si, epsg, tiles, only) {
+  const reached = new Map(); // tile key → tile id
   const { ply } = s;
   const [ox, oy, oz] = s.offset;
   const propAt = PROPS.map((p) => ply.props.get(p).offset);
@@ -239,11 +380,13 @@ function bucket(s, si, epsg, tiles) {
         const H = oz + dv.getFloat32(o + propAt[2], true);
         const i = Math.floor(E / TILE_M), j = Math.floor(N / TILE_M);
         const key = tileKey(i, j);
+        if (!reached.has(key)) reached.set(key, tileId(epsg, i, j));
+        if (only && !only.has(key)) continue;
         let w = writers.get(key);
         if (!w) {
           let t = tiles.get(key);
           if (!t) {
-            t = { i, j, id: `${epsg}-${i * TILE_M}-${j * TILE_M}`, buckets: new Map() };
+            t = { i, j, id: tileId(epsg, i, j), buckets: new Map() };
             tiles.set(key, t);
           }
           const path = join(work, `b-${i}-${j}-${si}.bin`);
@@ -268,6 +411,7 @@ function bucket(s, si, epsg, tiles) {
     closeSync(fd);
     for (const w of writers.values()) { flush(w); closeSync(w.fd); }
   }
+  return [...reached.values()];
 }
 
 function flush(w) {
@@ -296,19 +440,22 @@ function writeTile(t, scans, quality, epsg) {
     return { id: t.id, splats: total, dropped: true };
   }
   const ground = groundOf(scanIndices, data, winners);
-  writePly(join(work, `${t.id}.ply`), tileHeader(t, total, epsg, quality), scanIndices, data, winners);
+  const header = tileHeader(t, total, epsg, quality);
+  writePly(join(work, `${t.id}.ply`), header, scanIndices, data, winners);
 
-  const won = {};
+  // By scan, in name order: the voxels won and the splats kept. A scan that
+  // won a voxel kept its splats there, so the two have the same keys.
+  const won = {}, kept = {};
   for (const si of scanIndices) {
-    const s = scans[si];
-    s.kept += keptBy.get(si);
-    s.voxelsWon += wonBy.get(si) ?? 0;
-    if (wonBy.get(si)) won[s.scan] = wonBy.get(si);
+    if (!wonBy.get(si)) continue;
+    won[scans[si].scan] = wonBy.get(si);
+    kept[scans[si].scan] = keptBy.get(si);
   }
   console.log(`    ${t.id}: ${total} splats, ${candidates.size} voxels (${contested} contested), ${mergedColumns} merged columns (${excluded} voxels excluded), ground ${ground.ground_m} m`);
   return {
-    id: t.id, splats: total, voxels: candidates.size, contested_voxels: contested,
-    merged_columns: mergedColumns, excluded_voxels: excluded, won_by: won, ground,
+    id: t.id, splats: total, bytes: Buffer.byteLength(header) + total * PROPS.length * 4,
+    voxels: candidates.size, contested_voxels: contested,
+    merged_columns: mergedColumns, excluded_voxels: excluded, won_by: won, kept_by: kept, ground,
   };
 }
 
@@ -465,7 +612,8 @@ function groundOf(scanIndices, data, winners) {
 
 // Every pair of tiles sharing an edge, by id, and the step between their
 // grounds.
-function groundSteps(keptTiles, report) {
+function groundSteps(report) {
+  const keptTiles = report.map((r) => ({ id: r.id, ...gridOfId(r.id) }));
   const groundAt = new Map(keptTiles.map((t, k) => [tileKey(t.i, t.j), report[k].ground.ground_m]));
   const byKey = new Map(keptTiles.map((t) => [tileKey(t.i, t.j), t]));
   const steps = [];
@@ -542,11 +690,6 @@ function* scoreVoxels(f32, i32, keys, n, quality, barred, shut) {
 // float32 tile coordinates can round onto a face.
 function clamp01(a) {
   return a < 0 ? 0 : a >= 1 ? 0.99999994 : a;
-}
-
-// Byte order (UTF-8), which a plain sort (UTF-16 code units) is not.
-function byteOrder(a, b) {
-  return Buffer.compare(Buffer.from(a), Buffer.from(b));
 }
 
 function median(values) {
