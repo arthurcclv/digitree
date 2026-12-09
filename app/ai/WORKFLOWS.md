@@ -26,6 +26,12 @@ ramp, classes and state. It cannot
 cover a GL context, a MapLibre source or the
 paint bridge, so it does not replace the browser check below.
 
+The Spark tile skill in `.claude/skills/spark-3dgs-tiles/` tests itself:
+`../.claude/skills/spark-3dgs-tiles/scripts/test.sh` runs its templates'
+tests and type check against its own pinned packages (installed on first
+run; pass `.` to use this `node_modules` instead). Run it after changing the
+skill. The skill leads the splat layer (`DECISIONS.md`).
+
 **Always run `npm run build` before calling a change done**, especially any
 change touching the worker settings or the tree layer: those fail at runtime, not
 at compile time, and dev and production fail for *different* reasons (see

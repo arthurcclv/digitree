@@ -108,6 +108,46 @@ reads although they are not documented API.
 
 ---
 
+## 2026-12-09 — The Spark tile skill leads; the splat layer follows it
+
+**Decision.**
+- What the splat layer learned about Spark's paged LoD, the tile server
+  contract and which captures to load and draw is packaged as a Claude Code
+  skill, `.claude/skills/spark-3dgs-tiles`, with templates (`residency.ts`,
+  `spark-config.ts`, `splat-tiles.ts`) for other three.js or MapLibre clients.
+- **Where the skill and this app disagree, the skill is the target** and the
+  app is changed later to follow it, spec first as usual. Known gaps today:
+  frustum-first load order and a frustum-filtered drawn set (the app ranks by
+  distance only), a `PerspectiveCamera` for Spark (the app uses
+  `THREE.Camera`), and the skill's per-platform presets.
+- **The skill stands alone: it never points into `app/`.** What it needs from
+  this app is copied into it — `templates/maplibre-frame.ts` holds its own
+  `decomposeCamera`, `trueMetreAxes` and `makeStretch`, and its measurements
+  and defaults are stated in the skill, not cited from this app's specs. The
+  app does not import the skill either; the two copies may drift, and the
+  skill's is the target.
+- The skill tests itself with `scripts/test.sh` (templates' vitest + `tsc`
+  against its own pinned packages, `scripts/test/package.json`, installed on
+  first run; and `check-server.sh` against a stub server).
+- **The skill first decides its mode: a new integration, or fixing an existing
+  one.** It judges from the request (existing files, a symptom, "fix / tune")
+  and from the code (a grep for `@sparkjsdev/spark`, `SparkRenderer`,
+  `paged: true`); when the two agree it states the mode and goes on, otherwise
+  it asks. *New* runs intake → config → load order → implement → verify. *Fix*
+  reads the implementation, measures (server check, console probe), audits it
+  against the skill's rules with `file:line` evidence, presents the findings
+  before editing, changes the code minimally in its own conventions, and
+  re-measures; the host repo's rules (spec first, tests, docs) govern the edit.
+
+**Rules out.** Editing the skill to match the app where they disagree. In fix
+mode, asking for values the code already holds, and replacing existing code
+wholesale with the templates.
+
+**Revisit if** measuring the frustum rules or the camera in the app shows the
+skill is wrong; then the skill changes, with the measurement.
+
+---
+
 ## 2026-12-02 — `build-lod.sh`: no argument builds the stale trees, `--all` every tree; its files are the operator's
 
 **Decision.** (`build-lod.md` revision 7, `build-3dgs-tiles.md` revision 2.)
