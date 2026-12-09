@@ -1,5 +1,10 @@
 # Gaussian splat layer — spec
 
+> **Revision 23 (Spark gets a `THREE.PerspectiveCamera`, so its LoD stops
+> refining splats already smaller than a pixel) — approved 2026-12-09,
+> implemented; the browser measurement is still to do;** see *Changes in
+> revision 23*.
+>
 > **Status: approved 2026-10-20, implemented. Revision 22 (the desktop
 > page pool grows to 512 pages, the drawn captures' roots may take 0.3 of
 > it, and the budget scale starts at the platform's, 2 on desktop and 1 on
@@ -197,10 +202,21 @@ Spark draws the captures through its **paged LoD**:
   (`SplatPager.driveFetchers` fetches no more pages than the pool has).
 - LoD updates and page loads finish through `onDirty`, like sorts, so the map
   still goes idle (invariant 3).
-- Spark's LoD sizes splats by angle per pixel only for a `PerspectiveCamera`.
-  The layer's camera is a plain `THREE.Camera` (*The camera*), so its
-  `pixelScaleLimit` is 0 and the traversal is bounded by the budget alone.
-  This was already so before paging.
+- **Spark's LoD stops at the pixel** (revision 23). Spark computes a
+  `pixelScaleLimit` only when the camera is a `THREE.PerspectiveCamera`
+  (checked in 2.4.0, `SparkRenderer.driveLod`):
+  `2 / (projectionMatrix[1][1] × renderSize.y) × lodRenderScale`, the height
+  of one drawing-buffer pixel at unit distance. The traversal does not refine
+  a node whose splats are already smaller than that. The layer's camera is
+  one (*The camera object*), so far tiles stop at pixel-sized splats and the
+  budget and pages they no longer take go to nearer detail. `lodRenderScale`
+  stays Spark's default, 1, and is not a setting. Before revision 23 the
+  camera was a plain `THREE.Camera`: the limit was 0, the traversal was bounded
+  by the budget alone, and sub-pixel splats took part of it.
+- MapLibre's field of view is fixed, so `projectionMatrix[1][1]` changes only
+  with the view's padding, not while panning or zooming. Spark redoes its LoD
+  when the limit changes by more than 1e-5 relative, which a resize of the
+  canvas does; a still camera does not.
 
 Measured with both KZ0918 captures (31.6 M splats; Apple M4, headless Chromium
 on Metal, 2026-10-23), in a harness with Spark alone (no map), against the
@@ -276,6 +292,27 @@ Jacobian does not read it, which is correct for an off-centre frustum.
 KY0917A (2.8 M splats) rendered upright and undistorted at every view, hidden
 by a test extrusion in front and drawn over it from behind, on an Apple M4. The
 captured matrices become the test fixtures below.
+
+### The camera object (revision 23)
+
+The layer hands Spark and three's renderer one **`THREE.PerspectiveCamera`**,
+made once, never a plain `THREE.Camera`. Spark reads the class: only a
+`PerspectiveCamera` (or `OrthographicCamera`) gets a pixel limit
+(*Level of detail*). Its fields are not used:
+
+- `matrixAutoUpdate` and `matrixWorldAutoUpdate` are `false`, as before.
+- Each `render` copies `decomposeCamera`'s `P` into `projectionMatrix` and
+  its inverse into `projectionMatrixInverse`, `V` into `matrixWorldInverse`,
+  and `V⁻¹` into `matrixWorld`.
+- **`updateProjectionMatrix()` is never called.** It would rebuild `P` from
+  `fov`, `aspect`, `near` and `far`, which MapLibre does not set, and the
+  splats would leave the map. `fov`, `aspect`, `near`, `far` and `zoom` keep
+  three's defaults. three's renderer reads the matrices, and Spark reads
+  `projectionMatrix` and `matrixWorld`. Spark also copies `near` and `far`
+  into its splat uniforms each frame, but only its portal shader uses them,
+  and the layer draws no portals (checked in 2.4.0).
+- `projectionMatrixInverse` is kept in step because three's `unproject`, and
+  so `Raycaster.setFromCamera`, reads it; nothing in the layer does today.
 
 ### The frame
 
@@ -1127,6 +1164,9 @@ line shows `SPLATS.attribution` while a capture is drawn, as it does the tree mo
    is ever fetched, and no more than 256 are loaded.
 10. At most `drawLimit`, 0.3 of the page pool, of the loaded captures are
     drawn, so roots never hold more than 0.3 of the pool (*Drawn*).
+11. The camera handed to `renderer.render` is a `THREE.PerspectiveCamera`
+    whose `projectionMatrix` is `decomposeCamera`'s `P` for that frame; the
+    layer never calls `updateProjectionMatrix` (*The camera object*).
 
 ## Tests
 
@@ -1308,6 +1348,15 @@ results are recorded under *Drawn*. The measurements of *Level of
 detail* (first draw, fps orbiting, memory, how coarse a still view is) are
 repeated with every tile loaded, on desktop and on iOS, and recorded here.
 
+- Revision 23: `mount.test.ts` — after a draw, the camera handed to the fake
+  renderer is a `THREE.PerspectiveCamera`; its `projectionMatrix` equals
+  `decomposeCamera(…).projection` for that frame and
+  `projectionMatrixInverse × projectionMatrix` is the identity; after a
+  second draw at another view it holds the new `P`, not one built from
+  `fov`/`aspect` (which would differ: three's default `PerspectiveCamera`
+  is 50°, aspect 1); a spy on `PerspectiveCamera.prototype` sees no
+  `updateProjectionMatrix` call on the layer's camera across both draws. The
+  existing end-to-end projection tests pass unchanged.
 - Revision 19: `schema.test.ts` — `splatOf` reads `scans` (`"A;B"` →
   `["A", "B"]`, `" A ; B "` trimmed, `""` → `[]`) and rejects a missing
   `scans`, a non-string, `"A;;B"`, `"A;"` and `"A;B; A"`; `captureAt` — the centre, just
@@ -1409,6 +1458,47 @@ repeated with every tile loaded, on desktop and on iOS, and recorded here.
    camera's ground point is behind the centre, so tiles just behind the
    camera may be drawn while tiles near the horizon are hidden. Measuring
    from the camera's ground point instead is the alternative.
+
+## Changes in revision 23
+
+- **The layer's camera is a `THREE.PerspectiveCamera`**, not a plain
+  `THREE.Camera` (*The camera object*). Its matrices are set from
+  `decomposeCamera` as before, plus `projectionMatrixInverse`;
+  `updateProjectionMatrix` is never called.
+- Why: Spark 2.4.0 computes its LoD pixel limit only for a
+  `PerspectiveCamera` (`SparkRenderer.driveLod`). With `THREE.Camera` the
+  limit was 0, so the traversal refined far tiles into splats smaller than
+  a pixel, which took budget and pages from nearer detail. It is the
+  `spark-3dgs-tiles` skill's rule, and one of the gaps the 2026-12-09
+  decision in `ai/DECISIONS.md` lists.
+- Expected, not yet measured: in a view reaching the horizon, the far tiles
+  use fewer splats and fewer detail chunks, and the close-up ones more. Up
+  close the limit applies too: at z19 a pixel is about 0.27 m on the ground,
+  coarser than the captures' finest splats, so the traversal may stop above
+  the leaves and draw fewer splats than the budget. Whether that looks the
+  same is what the measurement below checks.
+- Unchanged: `decomposeCamera`, what loads and what is drawn, the pool, the
+  budget, the settings, `SplatStatus`, the mount's members. `lodRenderScale`
+  stays Spark's default (1) and is not a setting; exposing it is a separate
+  change.
+- In the browser, measured before and after with the same Playwright run as
+  revision 18 (the home view at its pitch, three pans, a zoom to z19, every
+  `.radc` request recorded, against the remote stack), plus the skill's
+  console probe at the home view once settled: `wantedChunks`, root vs.
+  detail pages, and the splats Spark draws. It passes when the close-up
+  screenshots at z19 are no coarser than before, the far tiles at the home
+  view still draw (no holes), the map still goes idle with the camera
+  still, and fps orbiting is no lower. The numbers are recorded under
+  *Level of detail*. If close-up detail does not improve, the change stays
+  for correctness (`lodRenderScale` now works) and that is recorded too.
+- Docs: a 2026-12-09 entry in `ai/DECISIONS.md` (the camera is a
+  `PerspectiveCamera` so Spark's pixel limit applies; it rules out the
+  plain `THREE.Camera`; revisit if Spark reads the limit from the
+  projection alone), and the camera gap removed from the list in the
+  earlier 2026-12-09 entry. The skill's `integration-maplibre.md` (§1) says
+  the reference app uses `THREE.Camera`; that sentence changes to say it
+  uses a `PerspectiveCamera` and points here, where the measurement is
+  recorded once taken.
 
 ## Changes in revision 22
 

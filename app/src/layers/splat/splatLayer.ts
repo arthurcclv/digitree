@@ -83,7 +83,8 @@ export class ThreeSplatLayer extends ThreeLayer {
   private readonly deps: SplatLayerDeps;
   private readonly store: TileStore<{ splats: TileSource<Splat> }>;
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.Camera();
+  /** Its class matters to Spark; see *The camera object*. */
+  private readonly camera = new THREE.PerspectiveCamera();
   private spark: Spark | null = null;
   /** The import in flight or done; cleared if it fails, so a later load tries again. */
   private sparkLoading: Promise<Spark> | null = null;
@@ -240,9 +241,10 @@ export class ThreeSplatLayer extends ThreeLayer {
     if (!anchor || !this.drawing() || !this.sparkRenderer || this.residency.held().length === 0) return;
     const { projection: p, view } = decomposeCamera(projection(args, mercatorFrame(anchor.origin, anchor.metre)));
     // Spark reads the projection and `matrixWorld`; three's renderer reads
-    // `matrixWorldInverse`, which is the view itself. Nothing reads
-    // `projectionMatrixInverse`, so it is not computed.
+    // `matrixWorldInverse`, which is the view itself. three's `unproject`
+    // (and so `Raycaster.setFromCamera`) reads `projectionMatrixInverse`.
     this.camera.projectionMatrix.copy(p);
+    this.camera.projectionMatrixInverse.copy(p).invert();
     this.camera.matrixWorldInverse.copy(view);
     this.camera.matrixWorld.copy(view).invert();
     this.pass((renderer) => renderer.render(this.scene, this.camera));

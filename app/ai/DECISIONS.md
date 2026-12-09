@@ -38,6 +38,24 @@ MapLibre changes the drawing buffer without a `resize` event.
 
 ---
 
+## 2026-12-09 — Spark gets a `PerspectiveCamera`, so its LoD pixel limit applies
+
+**Decision.** (Splat spec revision 23.) The splat layer hands Spark a
+`THREE.PerspectiveCamera` whose matrices are set from `decomposeCamera` each
+frame (projection, its inverse, view, view inverse); `updateProjectionMatrix`
+is never called. Spark 2.4.0 computes its LoD `pixelScaleLimit` only for a
+`PerspectiveCamera` or `OrthographicCamera`; with the plain `THREE.Camera`
+it was 0, so far tiles were refined into sub-pixel splats that took budget
+and pages from nearer detail, and `lodRenderScale` had no effect.
+
+**Rules out.** A plain `THREE.Camera` for Spark.
+
+**Revisit if** Spark reads the pixel limit from the projection matrix alone,
+whatever the camera class; or if the browser measurement (revision 23, *In
+the browser*) shows close-up views getting coarser.
+
+---
+
 ## 2026-12-10 — The desktop splat pool is 512 pages, roots take 0.3 of it, and desktop draws twice Spark's budget
 
 **Decision.** (Splat spec revision 22.) `SPLAT_DESKTOP_POOL_PAGES` goes from
@@ -118,8 +136,9 @@ reads although they are not documented API.
 - **Where the skill and this app disagree, the skill is the target** and the
   app is changed later to follow it, spec first as usual. Known gaps today:
   frustum-first load order and a frustum-filtered drawn set (the app ranks by
-  distance only), a `PerspectiveCamera` for Spark (the app uses
-  `THREE.Camera`), and the skill's per-platform presets.
+  distance only), and the skill's per-platform presets. (A `PerspectiveCamera`
+  for Spark was a gap too; closed by the 2026-12-09 *Spark gets a
+  `PerspectiveCamera`* entry.)
 - **The skill stands alone: it never points into `app/`.** What it needs from
   this app is copied into it — `templates/maplibre-frame.ts` holds its own
   `decomposeCamera`, `trueMetreAxes` and `makeStretch`, and its measurements

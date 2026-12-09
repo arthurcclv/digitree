@@ -4,8 +4,8 @@ import type { Map as MapLibreMap } from "maplibre-gl";
 import { getExternalNativePaintBridge } from "@geolibre/core";
 import { createGraph } from "../../lib/dag";
 import { fakeMap } from "../../lib/mount/fakeMap";
-import { ThreeLayer } from "../../lib/three";
-import { lngLatToMercator, metreInMercator, planTiles, tileKey, trueMetreAxes, type TileId, type TileSource } from "../../lib/tiles";
+import { decomposeCamera, mercatorFrame, projection, ThreeLayer } from "../../lib/three";
+import { frameAt, lngLatToMercator, metreInMercator, planTiles, tileKey, trueMetreAxes, type TileId, type TileSource } from "../../lib/tiles";
 import fixtures from "../../lib/three/mainMatrix.fixtures.json";
 import {
   SPARK_CONE_FOVEATE,
@@ -208,12 +208,12 @@ function fakePager(wanted: number, maxPages: number, held: Set<number>): FakePag
 
 /** A layer that never makes WebGL. It keeps the camera of the last draw. */
 class TestSplatLayer extends ThreeSplatLayer {
-  drawn: { scene: THREE.Scene; camera: THREE.Camera } | null = null;
+  drawn: { scene: THREE.Scene; camera: THREE.PerspectiveCamera } | null = null;
   protected createRenderer(): THREE.WebGLRenderer {
     return {
       dispose() {},
       resetState() {},
-      render: (scene: THREE.Scene, camera: THREE.Camera) => (this.drawn = { scene, camera }),
+      render: (scene: THREE.Scene, camera: THREE.PerspectiveCamera) => (this.drawn = { scene, camera }),
     } as unknown as THREE.WebGLRenderer;
   }
 }
@@ -1205,6 +1205,33 @@ describe("ThreeSplatLayer frame", () => {
     // Same mainMatrix, so the camera moves only if the frame does. It does not:
     // only MapLibre's matrix moves the camera.
     expect(layer.drawn!.camera.matrixWorld.equals(camera)).toBe(true);
+    layer.dispose();
+  });
+
+  // *The camera object* in the spec.
+  test("hands Spark a PerspectiveCamera whose projection is decomposeCamera's P, each frame", async () => {
+    const start = { lng: 121.5608, lat: 25.0345 };
+    const { layer } = await loadedAt(start);
+    // The first view's centre is the anchor (*The anchor*).
+    const anchor = frameAt(start.lng, start.lat);
+    const frame = mercatorFrame(anchor.origin, anchor.metre);
+    // Spied after the camera is made: three's constructor calls it once.
+    const update = vi.spyOn(THREE.PerspectiveCamera.prototype, "updateProjectionMatrix");
+    for (const c of [fixtures.captures[0], fixtures.captures[5]]) {
+      const args = { defaultProjectionData: { mainMatrix: c.mainMatrix } } as never;
+      layer.render({} as WebGL2RenderingContext, args);
+      const camera = layer.drawn!.camera;
+      expect(camera).toBeInstanceOf(THREE.PerspectiveCamera);
+      const p = decomposeCamera(projection(args, frame)).projection;
+      camera.projectionMatrix.elements.forEach((v, i) => expect(v).toBeCloseTo(p.elements[i], 12));
+      // Not three's own, from its default fov 50° and aspect 1.
+      const fromFov = new THREE.PerspectiveCamera().projectionMatrix;
+      expect(camera.projectionMatrix.equals(fromFov)).toBe(false);
+      const id = camera.projectionMatrixInverse.clone().multiply(camera.projectionMatrix).elements;
+      id.forEach((v, i) => expect(v).toBeCloseTo(new THREE.Matrix4().elements[i], 9));
+    }
+    expect(update.mock.contexts).not.toContain(layer.drawn!.camera);
+    update.mockRestore();
     layer.dispose();
   });
 
