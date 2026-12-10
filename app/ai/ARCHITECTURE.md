@@ -387,12 +387,12 @@ repaints only on Spark's `onDirty`, so the map still goes idle. It fetches its
 own z14 tiles of the `splats` table and draws each capture's paged LoD tree
 (a chunked `.rad`, built in infra) from infra's `files` service, streamed
 chunk file by chunk file into Spark's fixed page pool (float32 centres,
-`pagedExtSplats`; 128 pages on desktop, Spark's default on mobile), by 4
+`pagedExtSplats`; 512 pages on desktop, Spark's default on mobile), by 4
 fetchers at once. It plans on `moveend` (`viewMoved`) as well as on
 `viewSettled`, and loads up to 3 captures at once, nearest the current view
 first. Captures past 10 km, or beyond `SPLAT_MAX_CAPTURES` (256), are
-unloaded. Of the loaded captures only the nearest, half the page pool's worth
-(64 on desktop), are drawn; the rest stay loaded but hidden, because Spark
+unloaded. Of the loaded captures only the nearest, 0.3 of the page pool's
+worth (153 on desktop), are drawn; the rest stay loaded but hidden, because Spark
 pins a drawn paged mesh's root page. Those rules are `Residency`
 (`residency.ts`), a pure module the layer asks what to load, unload and
 draw. A capture is fitted in true (WGS 84) metres and drawn with the map's

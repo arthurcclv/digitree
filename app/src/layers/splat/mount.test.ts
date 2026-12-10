@@ -14,6 +14,7 @@ import {
   SPLAT_KEEP_M,
   SPLAT_LAYER_ID,
   SPLAT_LOAD_CONCURRENCY,
+  SPLAT_DESKTOP_BUDGET_SCALE,
   SPLAT_LOD_FETCHERS,
   SPLAT_MAX_CAPTURES,
   SPLAT_NATIVE_LAYER_ID,
@@ -322,12 +323,12 @@ describe("mountSplat", () => {
     const setLod = vi.spyOn(ThreeSplatLayer.prototype, "setLod");
     const f = fakeMap();
     const m = mountSplat({ map: f.map, graph: createGraph() }, { splats: SOURCE }, DEFAULT_SPLAT_SETTINGS);
-    expect(setLod).toHaveBeenCalledWith(null, 1);
+    expect(setLod).toHaveBeenCalledWith(null, null);
     setLod.mockClear();
     m.update({ ...DEFAULT_SPLAT_SETTINGS, opacity: 0.5, visible: true });
     expect(setLod).not.toHaveBeenCalled();
     m.update({ ...DEFAULT_SPLAT_SETTINGS, lodSplatCount: 1_000_000 });
-    expect(setLod).toHaveBeenCalledWith(1_000_000, 1);
+    expect(setLod).toHaveBeenCalledWith(1_000_000, null);
     m.update({ ...DEFAULT_SPLAT_SETTINGS, lodSplatCount: 1_000_000, lodSplatScale: 0.5 });
     expect(setLod).toHaveBeenLastCalledWith(1_000_000, 0.5);
     m.dispose();
@@ -651,14 +652,14 @@ describe("ThreeSplatLayer", () => {
   }
 
   // *Level of detail* in the spec.
-  test("draws each capture's paged LoD tree, into a float32 pool of 128 pages, with Spark's cleanup timeout", async () => {
+  test("draws each capture's paged LoD tree, into a float32 pool of 512 pages, with Spark's cleanup timeout", async () => {
     const spark = fakeSpark();
     const layer = await loadOne(spark);
     expect(spark.meshOptions).toEqual([{ url: "/files/3dgs-lod/a-lod.rad", paged: true, worldModifier: expect.anything() }]);
     expect(spark.rendererOptions).toHaveLength(1);
     expect(spark.rendererOptions[0]).toMatchObject({ enableLod: true, numLodFetchers: SPLAT_LOD_FETCHERS });
-    // float32 centres, in half Spark's desktop pool: the same 256 MB at 32 B.
-    expect(spark.rendererOptions[0]).toMatchObject({ pagedExtSplats: true, maxPagedSplats: 128 * 65_536 });
+    // float32 centres, in twice Spark's desktop pool: 1 GB at 32 B.
+    expect(spark.rendererOptions[0]).toMatchObject({ pagedExtSplats: true, maxPagedSplats: 512 * 65_536 });
     // Spark's default: the 3 s after which an unloaded or hidden capture's
     // pages go back to the pool.
     expect(spark.rendererOptions[0]).not.toHaveProperty("lodCleanupTimeoutMs");
@@ -714,6 +715,54 @@ describe("ThreeSplatLayer", () => {
     expect(live.lodSplatCount).toBeUndefined();
     expect(live.lodSplatScale).toBe(2);
     expect(statuses.at(-1)!.platformBudget).toBe(2_500_000);
+    layer.dispose();
+  });
+
+  // *Settings*, revision 22: `lodSplatScale` `null` is the platform scale.
+  test("a null budget scale reaches Spark as 2 on desktop and 1 on mobile, on construction and on setLod", async () => {
+    for (const [mobile, scale] of [
+      [false, SPLAT_DESKTOP_BUDGET_SCALE],
+      [true, 1],
+    ] as const) {
+      const spark = fakeSpark({ mobile });
+      const statuses: SplatStatus[] = [];
+      const layer = await loadOne(spark, (l) => {
+        l.onStatus = (s) => statuses.push(s);
+        l.setLod(null, null);
+      });
+      expect(spark.rendererOptions[0]).toMatchObject({ lodSplatScale: scale });
+      expect(statuses.at(-1)!.platformScale).toBe(scale);
+      const live = (layer as unknown as { sparkRenderer: { lodSplatScale: number } }).sparkRenderer;
+      layer.setLod(null, 0.75);
+      expect(live.lodSplatScale).toBe(0.75);
+      layer.setLod(null, null);
+      expect(live.lodSplatScale).toBe(scale);
+      layer.dispose();
+    }
+  });
+
+  test("a set budget scale reaches Spark as is on desktop and on mobile, on construction", async () => {
+    for (const mobile of [false, true]) {
+      const spark = fakeSpark({ mobile });
+      const layer = await loadOne(spark, (l) => l.setLod(null, 0.75));
+      expect(spark.rendererOptions[0]).toMatchObject({ lodSplatScale: 0.75 });
+      layer.dispose();
+    }
+  });
+
+  test("the platform scale is unknown before Spark has loaded", async () => {
+    const statuses: SplatStatus[] = [];
+    const { d } = deps({ "14/13723/7014": [splat("a", 121.5391, 25.0386)] });
+    // Spark's import never resolves: the capture is found and loading, Spark is not.
+    d.importSpark = () => new Promise(() => {});
+    const layer = new TestSplatLayer(SOURCE, d);
+    layer.onStatus = (s) => statuses.push(s);
+    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.setVisibility(true);
+    await settle();
+    await settle();
+    expect(statuses.length).toBeGreaterThan(0);
+    for (const s of statuses) expect(s.platformScale).toBeNull();
     layer.dispose();
   });
 
@@ -989,7 +1038,7 @@ describe("ThreeSplatLayer", () => {
       sortRadial: false,
       coneFoveate: 1,
       pagedExtSplats: true,
-      maxPagedSplats: 128 * 65_536,
+      maxPagedSplats: 512 * 65_536,
     });
     layer.dispose();
   });
@@ -1227,7 +1276,7 @@ describe("ThreeSplatLayer frame", () => {
 });
 
 // *Which captures load*, Drawn: only the loaded captures nearest the view are
-// drawn, half the page pool's worth; the rest stay in the scene, hidden.
+// drawn, 0.3 of the page pool's worth; the rest stay in the scene, hidden.
 describe("ThreeSplatLayer drawn", () => {
   const TILE = "14/13723/7014";
   /** Four captures about 50 m apart, eastwards, in one tile. */
@@ -1240,7 +1289,7 @@ describe("ThreeSplatLayer drawn", () => {
    * passes its own), and, unless `finishAll` is false, every capture loaded.
    */
   async function shown({
-    pages = 4,
+    pages = 7,
     mobile = true,
     centre = westEnd,
     finishAll = true,
@@ -1275,7 +1324,7 @@ describe("ThreeSplatLayer drawn", () => {
   const drawLimit = (layer: ThreeSplatLayer) => (layer as unknown as { drawLimit: () => number | null }).drawLimit();
 
   test("past the limit, only the nearest are visible, and the rest stay in the scene, hidden", async () => {
-    // 4 pages: a limit of 2.
+    // 7 pages: a limit of floor(7 × 0.3) = 2.
     const { layer, statuses } = await shown();
     expect(loadedOf(layer).size).toBe(4);
     expect(visibleIds(layer)).toEqual(["c0", "c1"]);
@@ -1285,17 +1334,17 @@ describe("ThreeSplatLayer drawn", () => {
   });
 
   test("within the limit, every loaded capture is drawn", async () => {
-    const { layer, statuses } = await shown({ pages: 8 });
+    const { layer, statuses } = await shown({ pages: 14 });
     expect(visibleIds(layer)).toEqual(["c0", "c1", "c2", "c3"]);
     expect(statuses.at(-1)).toMatchObject({ loaded: 4, drawn: 4 });
     layer.dispose();
   });
 
-  test("the limit is half the renderer's pool: desktop's own 128 pages give 64, 96 give 48", async () => {
+  test("the limit is 0.3 of the renderer's pool: desktop's own 512 pages give 153, 96 give 28", async () => {
     for (const [options, limit] of [
-      [{ mobile: false }, 64],
-      [{ pages: 128 }, 64],
-      [{ pages: 96 }, 48],
+      [{ mobile: false }, 153],
+      [{ pages: 128 }, 38],
+      [{ pages: 96 }, 28],
     ] as const) {
       const { layer } = await shown(options);
       expect(drawLimit(layer)).toBe(limit);

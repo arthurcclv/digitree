@@ -32,7 +32,7 @@ export const SPLAT_KEEP_M = 10_000;
  * At most this many captures are loaded at once; a nearer one unloads the
  * farthest. A capture is a 100 m tile of infra's mosaic, and the cap is set
  * well above the tiles the delivered scans make, so every tile loads. Each
- * needs at least its root page in Spark's pool (128 pages on desktop, 96 on
+ * needs at least its root page in Spark's pool (512 pages on desktop, 96 on
  * iOS). See *Which captures load*.
  */
 export const SPLAT_MAX_CAPTURES = 256;
@@ -58,12 +58,20 @@ export const SPLAT_LOD_FETCHERS = 4;
 export const SPLAT_BLUR_AMOUNT = 0.3;
 
 /**
- * Spark's page pool on desktop, in pages of 65,536 splats: half its default,
- * because each splat takes 32 B with `pagedExtSplats` (float32 centres), so
- * the pool holds the same 256 MB as before. Mobile keeps Spark's default. See
- * *Level of detail*.
+ * Spark's page pool on desktop, in pages of 65,536 splats: twice its default,
+ * at 32 B a splat with `pagedExtSplats` (float32 centres), 1 GB on the GPU and
+ * 1 GB on the CPU, so the view's detail fits. Mobile keeps Spark's default.
+ * See *Level of detail*.
  */
-export const SPLAT_DESKTOP_POOL_PAGES = 128;
+export const SPLAT_DESKTOP_POOL_PAGES = 512;
+
+/**
+ * The budget scale on desktop when `lodSplatScale` is `null`: twice Spark's
+ * budget, which a desktop GPU affords. Mobile keeps Spark's own,
+ * `SPARK_BUDGET_SCALE`. See *Settings*.
+ */
+export const SPLAT_DESKTOP_BUDGET_SCALE = 2;
+export const SPARK_BUDGET_SCALE = 1;
 
 /** Splats in one of Spark's LoD pages; `maxPagedSplats` must be a multiple. */
 export const SPARK_PAGE_SPLATS = 65_536;
@@ -82,10 +90,10 @@ export const SPLAT_QUEUE_GRACE_MS = 1000;
 
 /**
  * The share of Spark's page pool, in pages, that the drawn captures' root
- * pages may take; the rest is left for detail. See *Which captures load*,
+ * pages may take; the rest, 0.7, is left for detail. See *Which captures load*,
  * Drawn.
  */
-export const SPLAT_ROOT_SHARE = 0.5;
+export const SPLAT_ROOT_SHARE = 0.3;
 
 /**
  * Spark's own defaults for `SparkRenderer.sortRadial` and `coneFoveate`, which

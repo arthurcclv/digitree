@@ -6,6 +6,30 @@ new entry — the old one stays, marked superseded.
 
 ---
 
+## 2026-12-10 — The desktop splat pool is 512 pages, roots take 0.3 of it, and desktop draws twice Spark's budget
+
+**Decision.** (Splat spec revision 22.) `SPLAT_DESKTOP_POOL_PAGES` goes from
+128 to 512 pages: 1 GB on the GPU and 1 GB as a CPU copy, against 256 MB
+each, so the 303–310 pages revision 21 measured the view asking for fit.
+`SPLAT_ROOT_SHARE` goes from 0.5 to 0.3: `drawLimit` is 153 on desktop, 38
+on other mobile and 28 on iOS, and on desktop 359 pages are left for
+detail. `lodSplatScale` may be `null`, its new default, the platform scale:
+`SPLAT_DESKTOP_BUDGET_SCALE` (2) on desktop, so Spark draws 5 M splats per
+frame, and Spark's own 1 on mobile, which keeps its budget. The layer
+resolves it with Spark's `isMobile()` and reports it as
+`SplatStatus.platformScale`. Chosen by trying the values in the browser.
+Supersedes the 2026-11-17 entry's 128-page pool and the 2026-11-30 entry's
+half the pool.
+
+**Rules out.** Holding the desktop pool to 256 MB; one budget scale for every
+platform; a per-platform share (mobile takes 0.3 too, and draws fewer tiles).
+
+**Revisit if** 1 GB each side is too much for the machines the app targets,
+desktop frame rate drops at 5 M splats, or 0.3 hides too many far tiles in a
+wide view. None of it is measured yet.
+
+---
+
 ## 2026-12-10 — The splat loading indicator stays up through Spark's refinement, and shows the pool's shortfall
 
 **Decision.** (Splat spec revision 21.) The indicator hides only once Spark's
@@ -217,6 +241,9 @@ back and need their own precedence over aerial.
 
 ## 2026-11-30 — Only the nearest loaded splat captures are drawn, half the page pool's worth
 
+> **Superseded in part** by "The desktop splat pool is 512 pages, roots take
+> 0.3 of it" (2026-12-10): the share is 0.3, not half.
+
 **Decision.**
 - **Of the loaded captures, only the `drawLimit` nearest the view are drawn**
   (`mesh.visible = true`); the rest stay loaded, in the scene, hidden.
@@ -283,6 +310,9 @@ a public way to request either, use that instead.
 ---
 
 ## 2026-11-17 — Spark's page pool holds float32 centres, in 128 pages on desktop
+
+> **Superseded in part** by "The desktop splat pool is 512 pages, roots take
+> 0.3 of it" (2026-12-10): the desktop pool is 512 pages, 1 GB each side.
 
 **Decision.**
 - **`SparkRenderer` is made with `pagedExtSplats: true`**, so the page pool

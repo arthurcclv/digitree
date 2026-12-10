@@ -54,6 +54,7 @@ import { fromLocal, localDate, localMinutes, noonToday, offsetLabel } from "./li
 import { PLACE } from "./place";
 import { cameraReadout } from "./ui/cameraReadout";
 import { splatStateText } from "./ui/splatStateText";
+import { splatBudgetText, splatScaleShown } from "./ui/splatBudgetText";
 import { splatProgressText } from "./ui/splatProgressText";
 import { splatPickOf, splatScansText, splatTileText, UNCLICKED, type SplatPick } from "./ui/splatPickText";
 import { Compass } from "./ui/Compass";
@@ -115,17 +116,6 @@ const USD_SIDE_KM = { min: 0.5, max: 10, step: 0.5, initial: 2 } as const;
 
 /** `scene-20260621T0400Z.zip`: the USD export, named for its sun time like the GeoTIFFs. */
 const sceneExportName = (sunTime: number): string => `scene-${utcStamp(sunTime)}.zip`;
-
-/** A splat count as the panel shows it: `2.5 M`, `750 k`. */
-const splatCountText = (n: number): string =>
-  n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(2)} M` : `${Math.round(n / 1000)} k`;
-
-/** Spark's per-frame LoD budget: (count, or its platform default) × scale. */
-const splatBudgetText = (s: SplatSettings, platformBudget: number | null): string => {
-  const base = s.lodSplatCount ?? platformBudget;
-  const scale = `× ${s.lodSplatScale.toFixed(2)}`;
-  return base === null ? `auto ${scale}` : `${splatCountText(base)} ${scale} = ${splatCountText(base * s.lodSplatScale)}`;
-};
 
 /** Each scene participant in the panel's words. */
 const PARTICIPANT_TEXT: Record<SceneParticipant, string> = {
@@ -569,7 +559,7 @@ export default function App() {
             ) : null}
             <Slider
               label="Budget scale"
-              value={splat.lodSplatScale}
+              value={splatScaleShown(splat, splatStatus)}
               min={SPLAT_BUDGET_SCALE_RANGE.min}
               max={SPLAT_BUDGET_SCALE_RANGE.max}
               step={SPLAT_BUDGET_SCALE_RANGE.step}
@@ -595,7 +585,7 @@ export default function App() {
               title="Spark's coneFoveate: the detail kept at the edge of the view, relative to its centre. 1 keeps full detail to the edges; lower is faster."
               onChange={(coneFoveate) => patchSplat({ coneFoveate })}
             />
-            <StatLine k="Drawn per frame" v={splatBudgetText(splat, splatStatus?.platformBudget ?? null)} plain />
+            <StatLine k="Drawn per frame" v={splatBudgetText(splat, splatStatus)} plain />
             {splat.visible ? (
               <StatLine k="State" v={splatStateText(splatStatus, splat.minZoom, camera.zoom)} plain />
             ) : null}

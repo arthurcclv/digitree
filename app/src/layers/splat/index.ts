@@ -24,8 +24,11 @@ export interface SplatSettings {
    * keeps Spark's platform default (2.5 M on desktop). See *Settings*.
    */
   lodSplatCount: number | null;
-  /** Multiplies the budget, whichever it is. */
-  lodSplatScale: number;
+  /**
+   * Multiplies the budget, whichever it is; `null` is the platform scale
+   * (2 on desktop, 1 on mobile). See *Settings*.
+   */
+  lodSplatScale: number | null;
   /**
    * Each capture lowered by its own ground (`true`), or all by the source's
    * `sharedGroundZ` (`false`). See *Settings*.
@@ -49,7 +52,7 @@ export const DEFAULT_SPLAT_SETTINGS: SplatSettings = {
   opacity: 1,
   minZoom: SPLAT_MIN_ZOOM,
   lodSplatCount: null,
-  lodSplatScale: 1,
+  lodSplatScale: null,
   snapToGround: true,
   sortRadial: SPARK_SORT_RADIAL,
   coneFoveate: SPARK_CONE_FOVEATE,

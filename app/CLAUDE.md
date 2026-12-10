@@ -102,7 +102,7 @@ src/
                       Residency decides
       residency.ts    Residency — which captures load, wait, unload by
                       distance and count, and failed, and which loaded
-                      ones are drawn (the nearest, half the page pool);
+                      ones are drawn (the nearest, 0.3 of the page pool);
                       pure, no mesh
       schema.ts       SplatSource; splatOf() — the one reading of a capture;
                       captureAt() — the capture whose square holds a point;
@@ -160,6 +160,8 @@ src/
     TreeCard.tsx    the picked tree's card, portalled into the host's popup
     cameraReadout.ts  the status bar's lat/lon/zoom formatting (pure, tested)
     splatStateText.ts the splat panel's State line (pure, tested)
+    splatBudgetText.ts the splat panel's "Drawn per frame" line and the
+                      "Budget scale" slider's value (pure, tested)
     splatPickText.ts  the splat panel's Tile and Scans lines, for a click
                       (pure, tested)
     splatProgressText.ts the viewport's splat loading indicator: its text,

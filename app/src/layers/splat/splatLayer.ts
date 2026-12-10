@@ -12,10 +12,12 @@ import {
 } from "../../lib/tiles";
 import { placeCapture, rebased, type Anchor, type Placed } from "./frame";
 import {
+  SPARK_BUDGET_SCALE,
   SPARK_CONE_FOVEATE,
   SPARK_PAGE_SPLATS,
   SPARK_SORT_RADIAL,
   SPLAT_BLUR_AMOUNT,
+  SPLAT_DESKTOP_BUDGET_SCALE,
   SPLAT_DESKTOP_POOL_PAGES,
   SPLAT_FETCH_HALF_M,
   SPLAT_LOD_FETCHERS,
@@ -93,7 +95,8 @@ export class ThreeSplatLayer extends ThreeLayer {
   private snapToGround = true;
   /** Spark's LoD budget: `null` is its platform default. See *Settings*. */
   private lodSplatCount: number | null = null;
-  private lodSplatScale = 1;
+  /** Multiplies the budget: `null` is the platform's scale. See *Settings*. */
+  private lodSplatScale: number | null = null;
   /** Spark's `sortRadial` and `coneFoveate`, at its defaults. See *Settings*. */
   private sortRadial = SPARK_SORT_RADIAL;
   private coneFoveate = SPARK_CONE_FOVEATE;
@@ -149,13 +152,19 @@ export class ThreeSplatLayer extends ThreeLayer {
   }
 
   /** Spark redoes the LoD when the budget changes, on the next frame. */
-  setLod(lodSplatCount: number | null, lodSplatScale: number): void {
+  setLod(lodSplatCount: number | null, lodSplatScale: number | null): void {
     this.lodSplatCount = lodSplatCount;
     this.lodSplatScale = lodSplatScale;
+    // A renderer exists only once Spark has loaded, so the platform is known.
     this.toRenderer((r) => {
       r.lodSplatCount = lodSplatCount ?? undefined;
-      r.lodSplatScale = lodSplatScale;
+      r.lodSplatScale = this.lodSplatScale ?? this.platform()!.budgetScale;
     });
+  }
+
+  /** This device's platform values; `null` before Spark has loaded. */
+  private platform(): Platform | null {
+    return this.spark ? platformOf(this.spark.isMobile()) : null;
   }
 
   /**
@@ -431,6 +440,7 @@ export class ThreeSplatLayer extends ThreeLayer {
   }
 
   private makeSparkRenderer(renderer: THREE.WebGLRenderer): void {
+    const platform = this.platform()!;
     this.sparkRenderer = new this.spark!.SparkRenderer({
       renderer,
       // A sort, an LoD update or a chunk fetch finished. The only repaint the
@@ -446,16 +456,14 @@ export class ThreeSplatLayer extends ThreeLayer {
       // and is what gives an unloaded or hidden capture's pages back.
       enableLod: true,
       lodSplatCount: this.lodSplatCount ?? undefined,
-      lodSplatScale: this.lodSplatScale,
+      lodSplatScale: this.lodSplatScale ?? platform.budgetScale,
       // Chunk files fetched at once, across every capture. See *Level of detail*.
       numLodFetchers: SPLAT_LOD_FETCHERS,
       sortRadial: this.sortRadial,
       coneFoveate: this.coneFoveate,
       // float32 centres in the page pool: float16 striped up close.
       pagedExtSplats: true,
-      // At 32 B a splat, half Spark's desktop pool holds what its default did.
-      // Mobile keeps Spark's: halved, iOS would have fewer pages than tiles.
-      ...(this.spark!.isMobile() ? {} : { maxPagedSplats: SPLAT_DESKTOP_POOL_PAGES * SPARK_PAGE_SPLATS }),
+      ...(platform.maxPagedSplats === undefined ? {} : { maxPagedSplats: platform.maxPagedSplats }),
     });
     this.scene.add(this.sparkRenderer);
   }
@@ -553,11 +561,32 @@ export class ThreeSplatLayer extends ThreeLayer {
         ...this.residency.counts(),
         drawn: this.residency.held().filter(({ value }) => value.mesh.visible).length,
         platformBudget: this.sparkRenderer?.defaultSplatTarget() ?? null,
+        platformScale: this.platform()?.budgetScale ?? null,
         ...reading,
       }),
     );
   }
 }
+
+/**
+ * What the layer gives Spark where the settings leave it to the platform, by
+ * Spark's `isMobile()`. See *Level of detail*, *Settings*.
+ */
+interface Platform {
+  /** What `lodSplatScale` `null` is. */
+  budgetScale: number;
+  /** The page pool, when not Spark's own default. */
+  maxPagedSplats?: number;
+}
+
+/**
+ * Desktop: twice Spark's pool, so the view's detail fits (1 GB at 32 B), and
+ * twice its budget. Mobile keeps Spark's pool and budget, which it can afford.
+ */
+const platformOf = (mobile: boolean): Platform =>
+  mobile
+    ? { budgetScale: SPARK_BUDGET_SCALE }
+    : { budgetScale: SPLAT_DESKTOP_BUDGET_SCALE, maxPagedSplats: SPLAT_DESKTOP_POOL_PAGES * SPARK_PAGE_SPLATS };
 
 /** What the layer reads off Spark's pager and renderer. See *Loading indicator*. */
 interface PagerReading {

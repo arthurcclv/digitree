@@ -13,13 +13,15 @@ export interface SplatStatus {
   /** Captures found in the fetched tiles. */
   known: number;
   loaded: number;
-  /** Of the loaded, how many are drawn: the nearest, up to half the page pool (*Drawn*). */
+  /** Of the loaded, how many are drawn: the nearest, up to 0.3 of the page pool (*Drawn*). */
   drawn: number;
   /** The ids of the captures loading now, in the order they started. */
   loading: string[];
   errors: { id: string; message: string }[];
   /** Spark's own LoD budget for this device, once Spark has loaded. */
   platformBudget: number | null;
+  /** What `lodSplatScale` `null` is on this device, once Spark has loaded (*Settings*). */
+  platformScale: number | null;
   /** The page pool's count for the view (*Loading indicator*); `null` before Spark's pager exists. */
   pages: PageCount | null;
   /** Spark's LoD not yet settled (*Loading indicator*, Refining); `false` before the pager exists. */

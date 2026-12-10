@@ -1,6 +1,12 @@
 # Gaussian splat layer — spec
 
-> **Status: approved 2026-10-20, implemented. Revision 21 (the loading
+> **Status: approved 2026-10-20, implemented. Revision 22 (the desktop
+> page pool grows to 512 pages, the drawn captures' roots may take 0.3 of
+> it, and the budget scale starts at the platform's, 2 on desktop and 1 on
+> mobile: `lodSplatScale` may be `null`, `SplatStatus` gains
+> `platformScale`) — approved 2026-12-10, implemented; see *Changes in
+> revision 22*.**
+> Revision 21 (the loading
 > indicator stays up until Spark's LoD has settled, reading `· refining`
 > after the last page arrives, and names how many pages the view would want
 > beyond the pool; `PageCount` gains `requested`, `SplatStatus` gains
@@ -145,8 +151,9 @@ Spark draws the captures through its **paged LoD**:
   browser's cache was not measured.
 - `SparkRenderer` is made with `enableLod: true`. Each frame it draws a
   budget of splats chosen from the trees of every loaded capture for the
-  current view (Spark's platform default: 2.5 M on desktop, 1–1.5 M on mobile,
-  `lodSplatScale` 1).
+  current view (Spark's platform default, 2.5 M on desktop and 1–1.5 M on
+  mobile, times `lodSplatScale`, which since revision 22 starts at the
+  platform scale, 2 on desktop and 1 on mobile: 5 M on desktop).
 - **`SparkRenderer` is made with `pagedExtSplats: true`.** The page pool
   holds splats as `ExtSplats` (32 B, float32 centres) instead of
   `PackedSplats` (16 B, float16 centres). float16 rounds a centre to 3 cm
@@ -155,14 +162,16 @@ Spark draws the captures through its **paged LoD**:
   that showed as striping. It is a construction-time setting of the renderer,
   so it covers every capture. (`extSplats` on a paged `SplatMesh` is ignored
   by Spark, with a warning.)
-- **The page pool is 128 pages on desktop** (`maxPagedSplats`
+- **The page pool is 512 pages on desktop** (`maxPagedSplats`
   `SPLAT_DESKTOP_POOL_PAGES` × `SPARK_PAGE_SPLATS`, 65,536, passed only when Spark's `isMobile()`
-  is false), half Spark's default, so at 32 B per splat it holds the same
-  256 MB on the GPU and 256 MB as a CPU copy as before. On mobile
+  is false), twice Spark's default, so at 32 B per splat it holds 1 GB on
+  the GPU and 1 GB as a CPU copy (revision 22; 128 pages and 256 MB each
+  from revision 16). On mobile
   `maxPagedSplats` is not passed and the pool is Spark's default, 128 pages
-  on other mobile and 96 on iOS: halving it would leave iOS fewer pages than
-  the mosaic's 64 root pages (*Which captures load*). There the pool's memory
-  doubles, to 256 MB and 192 MB. The pool is allocated once and never grows.
+  on other mobile and 96 on iOS: a mobile GPU cannot afford desktop's 1 GB,
+  and halving it, as revision 16 first weighed, would leave iOS fewer pages
+  than the mosaic's 64 root pages (*Which captures load*). There the pool's
+  memory doubles from 16 B splats, to 256 MB and 192 MB. The pool is allocated once and never grows.
   Pages are reused least recently used first, lazily: a page out of view
   stays resident until its slot is needed.
 - **`numLodFetchers` is `SPLAT_LOD_FETCHERS` (4)**, passed to every
@@ -688,19 +697,20 @@ from it.
   next plan. A capture still loading is never evicted. A capture is a 100 m tile, and the delivered scans cover at most 64
   (their header extents span about 740 m × 700 m), so every tile loads; with
   the earlier 16, only the nearest 16 drew and the mosaic had holes. Each
-  paged mesh needs at least its root page: 64 of the desktop pool's 128,
-  which leaves 64 for detail, and 64 of iOS's 96, which leaves iOS 32, so
-  distant tiles are coarser there. That is to be measured (*Open items*).
-  Since revision 18 only the nearest `drawLimit` hold a root page (*Drawn*).
+  paged mesh needs at least its root page. Since revision 18 only the
+  nearest `drawLimit` hold one (*Drawn*), so roots take at most 153 of the
+  desktop pool's 512, which leaves at least 359 for detail (448 with the
+  delivered mosaic's 64 tiles), and at most 28 of iOS's 96, which leaves
+  iOS 68. That is to be measured (*Open items*).
 - **Drawn.** Of the loaded captures, only the **`drawLimit` nearest the
   view** are drawn (`mesh.visible = true`). The rest stay loaded, with
   their mesh in the scene, but hidden (`mesh.visible = false`). Distances are
   as in *Order*: from the view at the latest plan to each capture's anchor.
   Ties keep the order the captures finished loading in.
-  - **`drawLimit` is half of Spark's page pool**, read from the renderer:
+  - **`drawLimit` is 0.3 of Spark's page pool**, read from the renderer:
     `floor(maxPagedSplats / SPARK_PAGE_SPLATS × SPLAT_ROOT_SHARE)`, with
-    `SPLAT_ROOT_SHARE` 0.5. That is 64 on desktop (128 pages) and on other
-    mobile (128), and 48 on iOS (96). Before Spark's renderer exists nothing
+    `SPLAT_ROOT_SHARE` 0.3 (0.5 from revision 18 to 21). That is 153 on
+    desktop (512 pages), 38 on other mobile (128), and 28 on iOS (96). Before Spark's renderer exists nothing
     is drawn, so no limit is needed.
   - **Why.** Spark (checked in 2.4.0, `updateLodInstances` and
     `SplatPager.driveFetchers`) culls no mesh by frustum or distance: every
@@ -716,7 +726,7 @@ from it.
   - **Why a count and not a radius.** A tile is 100 m, so a radius `r` holds
     about π(`r`/100 m)² tiles: 300 m already about 28, 500 m about 78. A
     radius bounds nothing as the mosaic grows. A count keeps the roots to
-    half the pool, whatever the density, and leaves the other half for
+    0.3 of the pool, whatever the density, and leaves the rest for
     detail.
   - **When.** Recomputed each time the layer plans (`moveend`, `viewSettled`,
     shown, attached, `minZoom` changed) and each time a load finishes. Not
@@ -733,7 +743,7 @@ from it.
     out and back costs nothing.
   - **Cost.** In a view that shows more than `drawLimit` tiles, the farthest
     show no splats, only the map beneath. Accepted, because some bound is
-    needed anyway: past 128 tiles the desktop pool could not hold even their
+    needed anyway: past 512 tiles the desktop pool could not hold even their
     roots (Spark then warns, `# paged SplatMeshes exceeds maxPages`).
   - Everything else in this section is unchanged. A hidden capture counts as
     loaded, toward `SPLAT_MAX_CAPTURES`, and is unloaded by distance and
@@ -756,7 +766,7 @@ from it.
   by the layer. Spark frees an unrendered capture's pages and tree itself
   after 3 s, and fetches them again when it shows.
 - **Memory** is bounded by Spark's page pool and by `SPLAT_MAX_CAPTURES`.
-  The pool is 256 MB on the GPU and 256 MB on the CPU on desktop (128 pages
+  The pool is 1 GB on the GPU and 1 GB on the CPU on desktop (512 pages
   at 32 B per splat), 256 MB each on other mobile (128 pages) and 192 MB
   each on iOS (96 pages) (*Level of detail*). It does not depend on how
   many captures infra holds or on how long the map has been panned. In the
@@ -794,11 +804,15 @@ adapter in tests. A host never passes it.
 - **No DAG node.** Nothing depends on the splats.
 - `SplatStatus`: `{ state: "idle" | "loading" | "ready" | "error"; known:
   number; loaded: number; loading: string[]; errors: { id: string;
-  message: string }[]; platformBudget: number | null }`. `known` counts
+  message: string }[]; platformBudget: number | null; platformScale:
+  number | null }`. `known` counts
   captures found in fetched tiles and not unloaded since; `loaded` counts the
   captures held now; `loading` is the ids loading now, in the order they
   started (revision 15; it was one id or `null`). `platformBudget` is Spark's
   `defaultSplatTarget()` once Spark has loaded, `null` before.
+  `platformScale` (revision 22) is the platform scale once Spark has
+  loaded, `null` before: `SPLAT_DESKTOP_BUDGET_SCALE` (2) when Spark's
+  `isMobile()` is false, 1 when it is true.
   `idle`: none known. `loading`: at least one is loading. `ready`: none loading, and
   at least one not failed. `error`: every known capture failed. One failure
   goes into `errors` and does not stop the others.
@@ -863,7 +877,9 @@ pager. So the indicator counts pages.
   remote stack's 96 tiles at the home view, 303 to 310 against the 128-page
   desktop pool: the pool, not the network, bounds the detail. Shown so the
   reader knows 100 % means the pool is full, not that the view has all it
-  asks for. The pool keeps its size (revision 16).
+  asks for. Revision 22 grows the desktop pool to 512 pages, which holds
+  that; ` · n requested` still shows on a mobile pool, or a view that asks
+  for more.
 - **Resident.** Of those first `wanted` entries, the ones
   `pager.getSplatsChunk(splats, chunk)` finds in the pool. Spark gives a
   chunk its page when the fetch is processed, before its upload reaches the
@@ -931,7 +947,8 @@ pager. So the indicator counts pages.
   `null` and `resident < wanted`, or `refining` (revision 21). Hidden
   otherwise, with the 150 ms fade
   `ai/VISUAL_DESIGN.md` gives anything appearing over the map.
-- **Text.** `Gaussian splats 73% · 93/128 pages`, then, when `requested >
+- **Text.** (The examples are on a 128-page pool, as on other mobile.)
+  `Gaussian splats 73% · 93/128 pages`, then, when `requested >
   wanted`, ` · 303 requested` (revision 21), then, while `refining` with
   every wanted page resident, ` · refining` (revision 21): `Gaussian splats
   100% · 128/128 pages · 303 requested · refining`. While pages are still
@@ -990,7 +1007,7 @@ composite multiplies what was drawn before it, so it never darkens a splat.
 | `opacity` | `number` in [0, 1] | `1` | slider "Opacity", 10–100 % in 2 % steps (as the tree meshes'), applied as `SplatMesh.opacity` |
 | `minZoom` | `number` | `15` (`SPLAT_MIN_ZOOM`) | none; a constant the host may pass. The panel shows it, `StatLine` "Captures from" `z15`, as the trees show theirs |
 | `lodSplatCount` | `number \| null` | `null` | checkbox "Platform budget" (checked = `null`), and when unchecked a slider "Budget", 0.25–10 M splats in 0.25 M steps |
-| `lodSplatScale` | `number` in [0.1, 4] | `1` | slider "Budget scale", ×0.1–×4 in 0.05 steps |
+| `lodSplatScale` | `number` in [0.1, 4] `\| null` | `null`, the platform scale (revision 22; `1`, Spark's own, before) | slider "Budget scale", ×0.1–×4 in 0.05 steps |
 | `snapToGround` | `boolean` | `true` | checkbox "Snap tiles to ground", after "Opacity" |
 | `sortRadial` | `boolean` | `true` | checkbox "Radial sort", after "Budget scale" |
 | `coneFoveate` | `number` in [0.1, 1] | `0.4` | slider "Edge detail", ×0.10–×1.00 in 0.05 steps, after "Radial sort" |
@@ -1018,6 +1035,15 @@ every loaded capture's LoD tree together. The platform default is Spark's
 `defaultSplatTarget()`: 2.5 M on desktop, 1.5 M on iOS, 1 M on Android, less on
 headsets. `null` keeps that default, so the same setting suits every device.
 
+`lodSplatScale` `null` (revision 22) is the platform scale:
+`SPLAT_DESKTOP_BUDGET_SCALE` (2) on desktop, Spark's own 1 on mobile, chosen
+by Spark's `isMobile()` as the pool is. Desktop draws twice Spark's budget,
+5 M; mobile keeps Spark's, which it can afford less. The layer resolves it,
+`lodSplatScale ?? platformScale`, wherever it sets Spark's field.
+The slider shows `lodSplatScale ?? platformScale`, and 1 before Spark has
+loaded; moving it sets a number, which then holds on every platform. There
+is no checkbox to go back to `null`: reloading the page does.
+
 - They are not GeoLibre concepts, so they are not on the paint bridge. The
   mount pushes them with `layer.setLod(lodSplatCount, lodSplatScale)`, only
   when one of them changed.
@@ -1027,8 +1053,10 @@ headsets. `null` keeps that default, so the same setting suits every device.
 - Spark compares the budget every frame and redoes the LoD when it changes, so
   a new value shows at the next frame. The layer requests that frame.
 - The panel shows the effective budget, `StatLine` "Drawn per frame": e.g.
-  `2.5 M × 1.00 = 2.5 M`. Before Spark has loaded, the platform default is not
-  known, and it reads `auto × 1.00`.
+  `2.5 M × 2.00 = 5 M`. Before Spark has loaded, neither platform value is
+  known, and it reads `auto × auto` (with a number set, `auto × 1.50`).
+  The line and the slider's value are `ui/splatBudgetText.ts` (revision 22),
+  pure, so they are tested.
 
 `sortRadial` and `coneFoveate` are also `SparkRenderer`'s own fields, and
 their defaults are Spark's (`SPARK_SORT_RADIAL`, `SPARK_CONE_FOVEATE`, which
@@ -1097,8 +1125,8 @@ line shows `SPLATS.attribution` while a capture is drawn, as it does the tree mo
 9. What the layer holds is bounded by Spark's page pool and
    `SPLAT_MAX_CAPTURES`, not by the captures in infra: no capture's whole file
    is ever fetched, and no more than 256 are loaded.
-10. At most `drawLimit`, half the page pool, of the loaded captures are drawn,
-    so roots never hold more than half the pool (*Drawn*).
+10. At most `drawLimit`, 0.3 of the page pool, of the loaded captures are
+    drawn, so roots never hold more than 0.3 of the pool (*Drawn*).
 
 ## Tests
 
@@ -1191,6 +1219,12 @@ line shows `SPLATS.attribution` while a capture is drawn, as it does the tree mo
   `refining` with every page in, reading `· refining`; ` · n requested`
   only when `requested > wanted`; no `· refining` while pages are missing;
   hidden once settled with every page in.
+- `ui/splatBudgetText.test.ts` (revision 22): "Drawn per frame" reads
+  `2.5 M × 2.00 = 5 M` with desktop's platform values and `1.5 M × 1.00 =
+  1.5 M` with iOS's; `auto × auto` before Spark has loaded, and a set count
+  or scale as set (`auto × 1.50`); a set count and scale hold on any
+  platform. The slider shows the setting, else the platform's scale, else 1
+  before Spark has loaded.
 - `ui/splatStateText.test.ts`: the panel's State line, `loading <id>` with one
   loading and `loading k` with several; `· d drawn` only when `drawn` is
   less than `loaded`.
@@ -1207,7 +1241,7 @@ line shows `SPLATS.attribution` while a capture is drawn, as it does the tree mo
   hidden or below `minZoom` fetches and imports nothing; each mesh paged from
   its `.rad`, the `SparkRenderer` made with `numLodFetchers:
   SPLAT_LOD_FETCHERS`, also when rebuilt on a new context, `pagedExtSplats:
-  true`, a 128-page pool on desktop and Spark's default on mobile, and the
+  true`, a 512-page pool on desktop and Spark's default on mobile, and the
   cleanup timeout left at its default; and status for one failure
   among several; a capture still loading when a settled view puts it past
   `SPLAT_KEEP_M` is disposed when it finishes and never added; no status after
@@ -1219,7 +1253,7 @@ line shows `SPLATS.attribution` while a capture is drawn, as it does the tree mo
   to a few pages): once more captures have loaded than `drawLimit`, only the
   nearest `drawLimit` meshes are visible and the rest are in the scene but
   hidden; `drawLimit` follows the renderer's `maxPagedSplats` (desktop's
-  own 128 pages give 64, 96 give 48) and is `null` before the renderer
+  own 512 pages give 153, 96 give 28) and is `null` before the renderer
   exists; a `moveend` toward the hidden ones shows them and hides the
   farthest, and requests one frame; a `moveend` that changes no visibility
   requests none; a nearer capture that finishes loading hides the farthest
@@ -1232,7 +1266,11 @@ line shows `SPLATS.attribution` while a capture is drawn, as it does the tree mo
   field, resets `sortedCenter` (for `sortRadial`) or sets `lodDirty` (for
   `coneFoveate`), and requests one repaint; a value set before Spark loads
   reaches the constructor; a new context remakes the renderer with the
-  budget, `sortRadial` and `coneFoveate` as they are then. Unloading: a capture past `SPLAT_KEEP_M` on a settled view is
+  budget, `sortRadial` and `coneFoveate` as they are then. Budget scale
+  (revision 22): `lodSplatScale` `null` reaches Spark as 2 when `isMobile()`
+  is false and 1 when true, on construction and on `setLod`; a number
+  reaches it as is on either; status reports `platformScale`, `null` before
+  Spark has loaded; `DEFAULT_SPLAT_SETTINGS.lodSplatScale` is `null`. Unloading: a capture past `SPLAT_KEEP_M` on a settled view is
   removed, disposed and forgotten, one within it stays, and it loads again
   when its tile returns; nothing is unloaded while hidden; past
   `SPLAT_MAX_CAPTURES` a nearer capture unloads the farthest and a farther
@@ -1327,15 +1365,31 @@ repeated with every tile loaded, on desktop and on iOS, and recorded here.
   hiding on a full pool; the pool's shortfall is shown, and the pool kept at
   128 pages; `ai/VISUAL_DESIGN.md`'s indicator example text.
 
+- Revision 22: `ai/DECISIONS.md`, a 2026-12-10 entry: the desktop pool
+  goes to 512 pages (1 GB each side), `SPLAT_ROOT_SHARE` to 0.3 and the
+  default `lodSplatScale` to `null`, the platform scale (2 on desktop, 1 on
+  mobile), trading memory for detail; it supersedes
+  revision 16's 128 pages and revision 18's half the pool, each marked
+  superseded in part. `ai/ARCHITECTURE.md` (the pool's pages and
+  `drawLimit`) and `app/CLAUDE.md`'s line for `residency.ts`. The comments on
+  `SPLAT_DESKTOP_POOL_PAGES`, `SPLAT_ROOT_SHARE` and `SPLAT_MAX_CAPTURES` in
+  `constants.ts`. `app/CLAUDE.md` folder map: `ui/splatBudgetText.ts`, the
+  panel's "Drawn per frame" line and the "Budget scale" slider's value, moved
+  out of `App.tsx` so they are tested. `ai/VISUAL_DESIGN.md`'s indicator
+  example names the pool it is on.
+
 ## Open items
 
 1. **The page pool with the mosaic.** Every tile drawn holds a root page.
    Measured 2026-11-30, the remote stack's 95 tiles held 95 of the desktop
    pool's 128 pages (*Drawn*). Revision 18 caps the drawn tiles at half the
-   pool. Still open: whether half the pool is enough detail up close. If not,
-   the options are a larger `maxPagedSplats` (on desktop, back to 256 pages,
-   at 512 MB each side; measured: 161 detail pages instead of 33) or a
-   smaller `SPLAT_ROOT_SHARE`, each a spec change.
+   pool; revision 22 grows the pool to 512 pages and lowers the share to
+   0.3, leaving 359 pages for detail. Still open: whether 1 GB each side is
+   affordable on the machines the app targets, and whether 0.3 hides too
+   many far tiles in a wide view. If 1 GB is too much, the option is a
+   smaller desktop pool (256 pages, 512 MB each side; measured at a 0.5
+   share: 161 detail pages instead of 33); if too many far tiles hide, a
+   larger `SPLAT_ROOT_SHARE`. Each is a spec change.
 2. **Seams between voxel winners** (`infra/specs/splat-mosaic.md`, *Open
    items*): neighbouring 1 m voxels won by different scans show those scans'
    misalignment as a step.
@@ -1347,13 +1401,38 @@ repeated with every tile loaded, on desktop and on iOS, and recorded here.
 4. **`SPLATS.attribution`** is a placeholder (`3DGS captures`) until the
    captures' credit is known.
 5. **`SPLAT_ROOT_SHARE`, and where distance is measured from** (approved
-   as drafted: 0.5, from the view's centre; revisit with measurements). 0.5:
+   as drafted: 0.5, from the view's centre; revisit with measurements;
+   revision 22 lowers it to 0.3). 0.5:
    it doubles the detail pages on desktop (33 → 64) and hides the farthest
    31 of the remote stack's 95 tiles in any view that shows them all.
    Distance is from the view's centre, as loading's is. At high pitch the
    camera's ground point is behind the centre, so tiles just behind the
    camera may be drawn while tiles near the horizon are hidden. Measuring
    from the camera's ground point instead is the alternative.
+
+## Changes in revision 22
+
+- **The desktop pool is 512 pages** (`SPLAT_DESKTOP_POOL_PAGES`), up from
+  128: 1 GB on the GPU and 1 GB on the CPU, against 256 MB each (*Level of
+  detail*). Revision 21 measured the view asking for 303–310 pages against
+  128; 512 holds them.
+- **`SPLAT_ROOT_SHARE` is 0.3**, down from 0.5 (*Drawn*). `drawLimit` is 153
+  on desktop (against 64), 38 on other mobile (against 64) and 28 on iOS
+  (against 48). On desktop both more tiles draw and more pages go to
+  detail (359 against 64); on mobile, whose pool is unchanged, fewer tiles
+  draw.
+- **`lodSplatScale` starts at the platform scale** (*Settings*): `null` in
+  `DEFAULT_SPLAT_SETTINGS`, resolved by the layer to
+  `SPLAT_DESKTOP_BUDGET_SCALE` (2, a new constant) on desktop, so Spark draws
+  5 M splats per frame there, and to 1 on mobile, which keeps Spark's
+  budget. `SplatStatus` gains `platformScale` for the slider and "Drawn per
+  frame". The slider's range is unchanged.
+- Chosen by trying them in the browser, not yet measured.
+- Unchanged: which captures load, unload or evict, `SPLAT_MAX_CAPTURES`,
+  mobile's pool, the indicator, the mount's members.
+- In the browser: on desktop, a wide view draws up to 153 tiles, up close
+  the picture sharpens further, and the indicator's `requested` falls
+  within the pool. Memory and frame rate to be checked against revision 21.
 
 ## Changes in revision 21
 
