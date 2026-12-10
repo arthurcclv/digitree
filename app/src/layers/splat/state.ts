@@ -22,6 +22,8 @@ export interface SplatStatus {
   platformBudget: number | null;
   /** The page pool's count for the view (*Loading indicator*); `null` before Spark's pager exists. */
   pages: PageCount | null;
+  /** Spark's LoD not yet settled (*Loading indicator*, Refining); `false` before the pager exists. */
+  refining: boolean;
 }
 
 /**

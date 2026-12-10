@@ -6,6 +6,32 @@ new entry — the old one stays, marked superseded.
 
 ---
 
+## 2026-12-10 — The splat loading indicator stays up through Spark's refinement, and shows the pool's shortfall
+
+**Decision.** (Splat spec revision 21.) The indicator hides only once Spark's
+LoD has settled (a fetch in flight, work queued for less than 1 s with no
+fetch in flight, `lodDirty`, and a traversal running, `lastLod !==
+currentLod`), not when the pool's wanted pages are in: measured
+in the browser, the count read full 2–3 s before the picture stopped
+changing, because each traversal (0.55–0.85 s at 2.5 M splats) draws only
+from pages in when it began. It also shows `n requested`, every page Spark
+asks for, when that is more than the pool holds (303–310 against 128): 100 %
+means the pool is full, not that the view has all it asks for. The pool
+stays at 128 pages. It also holds until `requested` has been unchanged for 3 s
+(`SPLAT_REQUESTED_HOLD_MS`), on a timer the layer owns, as a margin past the
+last change in what the view asks for. Queued work counts for 1 s only
+(`SPLAT_QUEUE_GRACE_MS`) because Spark 2.4.0 leaves a chunk fetched into a
+pool with no page to give queued until another fetch settles, which in a
+still view may be never.
+
+**Rules out.** Hiding on a full pool; blaming the 3 s `lodCleanupTimeoutMs`
+(its one cleanup in the window changed no pixel); enlarging the pool for now.
+
+**Revisit if** Spark's traversal gets fast enough that refinement is
+invisible, or the pool is enlarged (then `requested` rarely shows).
+
+---
+
 ## 2026-12-10 — The splat loading indicator counts the pager's pages for the view, shown raw
 
 **Decision.** (Splat spec revision 20.) The viewport's loading indicator reads

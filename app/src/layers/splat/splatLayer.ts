@@ -21,6 +21,8 @@ import {
   SPLAT_LOD_FETCHERS,
   SPLAT_MIN_ZOOM,
   SPLAT_NATIVE_LAYER_ID,
+  SPLAT_QUEUE_GRACE_MS,
+  SPLAT_REQUESTED_HOLD_MS,
   SPLAT_ROOT_SHARE,
 } from "./constants";
 import {
@@ -31,7 +33,7 @@ import {
   type Splat,
   type SplatSource,
 } from "./schema";
-import { pageCount, type PageCount } from "./pages";
+import { lodRefining, pageCount, type PageCount } from "./pages";
 import { splatStatus, type SplatProbe, type SplatStatus } from "./state";
 import { Residency, type Next } from "./residency";
 import { makeStretch, type Stretch } from "./stretch";
@@ -102,8 +104,13 @@ export class ThreeSplatLayer extends ThreeLayer {
   private view: LocalFrame = { origin: { x: 0, y: 0 }, metre: 1 };
   private anchor: Anchor | null = null;
   private disposed = false;
-  /** The pager's count at the last report. See *Loading indicator*. */
-  private pages: PageCount | null = null;
+  /** The pager's count and Spark's LoD state at the last report. See *Loading indicator*. */
+  private reading: PagerReading = { pages: null, refining: false };
+  /** When `requested` last changed, on the monotonic clock, and the timer for the end of the hold (*The hold*). */
+  private requestedChange: { count: number; at: number } | null = null;
+  private holdTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Since when Spark has held work queued with no fetch in flight; `null` when it has not (*The queue's grace*). */
+  private queuedSince: number | null = null;
 
   constructor(
     private readonly source: SplatSource,
@@ -458,39 +465,109 @@ export class ThreeSplatLayer extends ThreeLayer {
     this.scene.remove(this.sparkRenderer);
     this.sparkRenderer.dispose();
     this.sparkRenderer = null;
+    // A new renderer brings a new pager: its first count starts the hold afresh.
+    this.forgetPager();
+  }
+
+  private forgetPager(): void {
+    if (this.holdTimer !== null) clearTimeout(this.holdTimer);
+    this.holdTimer = null;
+    this.requestedChange = null;
+    this.queuedSince = null;
   }
 
   /**
-   * The pager's resident and wanted pages for the view; `null` before the
-   * pager exists. Reads only `fetchPriority`, `maxPages` and `getSplatsChunk`,
-   * which Spark's exact pin protects. See *Loading indicator*.
+   * The pager's pages for the view, `null` before the pager exists, and
+   * whether Spark's LoD is still refining. Reads the pager's `fetchPriority`,
+   * `maxPages`, `getSplatsChunk`, `isFetching` and `hasQueued`, and the
+   * renderer's `lodDirty`, `lastLod` and `currentLod`, which Spark's exact
+   * pin protects. Notes the time for the hold and the queue's grace as it
+   * goes. See *Loading indicator*.
    */
-  private readPages(): PageCount | null {
-    const pager = this.sparkRenderer?.pager;
-    if (!pager) return null;
-    return pageCount(pager.fetchPriority, pager.maxPages, ({ splats, chunk }) =>
+  private readPager(): PagerReading {
+    const renderer = this.sparkRenderer;
+    const pager = renderer?.pager;
+    if (!renderer || !pager) return { pages: null, refining: false };
+    const now = performance.now();
+    const pages = pageCount(pager.fetchPriority, pager.maxPages, ({ splats, chunk }) =>
       Boolean(pager.getSplatsChunk(splats, chunk)),
     );
+    return {
+      pages,
+      refining: lodRefining({
+        pending: this.notePending(pager.isFetching(), pager.hasQueued(), now),
+        lodDirty: renderer.lodDirty,
+        traversing: renderer.lastLod !== renderer.currentLod,
+        holding: this.noteRequested(pages.requested, now),
+      }),
+    };
   }
 
-  /** Report if the pager's count moved since the last report. */
+  /**
+   * Note `requested`, and answer whether the hold is on: it changed less than
+   * `SPLAT_REQUESTED_HOLD_MS` ago. A change restarts the timer that recounts
+   * when the hold ends, since a still view raises nothing else to report it;
+   * when the timer fires the hold is over, whatever the clock reads. See
+   * *The hold*.
+   */
+  private noteRequested(count: number, now: number): boolean {
+    if (this.requestedChange?.count !== count) {
+      this.requestedChange = { count, at: now };
+      if (this.holdTimer !== null) clearTimeout(this.holdTimer);
+      this.holdTimer = setTimeout(() => {
+        this.holdTimer = null;
+        this.requestedChange = { count, at: Number.NEGATIVE_INFINITY };
+        if (!this.disposed) this.recountPages();
+      }, SPLAT_REQUESTED_HOLD_MS);
+    }
+    return now - this.requestedChange.at < SPLAT_REQUESTED_HOLD_MS;
+  }
+
+  /**
+   * Note the pager's work, and answer whether it is pending: a fetch in
+   * flight, or work queued with no fetch in flight for less than
+   * `SPLAT_QUEUE_GRACE_MS`. While anything is queued Spark marks itself dirty
+   * every frame, so the recount after each render ends the grace without a
+   * timer. See *The queue's grace*.
+   */
+  private notePending(fetching: boolean, queued: boolean, now: number): boolean {
+    if (fetching || !queued) {
+      this.queuedSince = null;
+      return fetching;
+    }
+    this.queuedSince ??= now;
+    return now - this.queuedSince < SPLAT_QUEUE_GRACE_MS;
+  }
+
+  /** Report if the pager's count or Spark's LoD state moved since the last report. */
   private recountPages(): void {
-    if (!samePages(this.pages, this.readPages())) this.report();
+    const reading = this.readPager();
+    if (!sameReading(this.reading, reading)) this.report(reading);
   }
 
-  private report(): void {
+  private report(reading: PagerReading = this.readPager()): void {
     if (this.disposed) return;
-    this.pages = this.readPages();
+    this.reading = reading;
     this.onStatus?.(
       splatStatus({
         ...this.residency.counts(),
         drawn: this.residency.held().filter(({ value }) => value.mesh.visible).length,
         platformBudget: this.sparkRenderer?.defaultSplatTarget() ?? null,
-        pages: this.pages,
+        ...reading,
       }),
     );
   }
 }
 
+/** What the layer reads off Spark's pager and renderer. See *Loading indicator*. */
+interface PagerReading {
+  pages: PageCount | null;
+  refining: boolean;
+}
+
+const sameReading = (a: PagerReading, b: PagerReading): boolean =>
+  a.refining === b.refining && samePages(a.pages, b.pages);
+
 const samePages = (a: PageCount | null, b: PageCount | null): boolean =>
-  a === b || (a !== null && b !== null && a.resident === b.resident && a.wanted === b.wanted);
+  a === b ||
+  (a !== null && b !== null && a.resident === b.resident && a.wanted === b.wanted && a.requested === b.requested);

@@ -113,8 +113,10 @@ src/
                       captureLocal() — its inverse, for captureAt
       stretch.ts      makeStretch() — the per-axis part of placement, as a
                       Spark world modifier about the capture's origin
-      pages.ts        pageCount() — the pager's resident and wanted pages
-                      for the view, for the loading indicator; pure
+      pages.ts        pageCount() — the pager's resident, wanted and
+                      requested pages for the view; lodRefining() — whether
+                      Spark's LoD has settled; both for the loading
+                      indicator, pure
       state.ts, constants.ts
       *.test.ts
       specs/spec.md

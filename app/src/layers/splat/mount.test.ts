@@ -18,6 +18,8 @@ import {
   SPLAT_MAX_CAPTURES,
   SPLAT_NATIVE_LAYER_ID,
   SPLAT_REBASE_M,
+  SPLAT_QUEUE_GRACE_MS,
+  SPLAT_REQUESTED_HOLD_MS,
 } from "./constants";
 import { DEFAULT_SPLAT_SETTINGS, type SplatSettings } from "./index";
 import { mountSplat } from "./mount";
@@ -125,8 +127,13 @@ function fakeSpark({
     lodDirty = false;
     /** Spark's pool: what was passed, or its platform default (256 pages on desktop). */
     maxPagedSplats: number;
+    /** What it was made with. */
+    options: Record<string, unknown>;
     /** Spark makes its pager at the first LoD update; a test sets one. */
     pager: FakePager | undefined;
+    /** Set when a traversal starts, copied to `currentLod` when it ends. */
+    lastLod: object | undefined;
+    currentLod: object | undefined;
     constructor(options: {
       lodSplatCount?: number;
       lodSplatScale?: number;
@@ -136,6 +143,7 @@ function fakeSpark({
     }) {
       super();
       rendererOptions.push(options);
+      this.options = options;
       this.maxPagedSplats = options.maxPagedSplats ?? (mobile ? mobilePages : 256) * 65_536;
       this.lodSplatCount = options.lodSplatCount;
       this.lodSplatScale = options.lodSplatScale ?? 1;
@@ -172,6 +180,11 @@ interface FakePager {
   maxPages: number;
   fetchPriority: { splats: object; chunk: number }[];
   getSplatsChunk(splats: object, chunk: number): { page: number; lru: number } | undefined;
+  /** What `isFetching` and `hasQueued` answer; a test flips them. */
+  fetching: boolean;
+  queued: boolean;
+  isFetching(): boolean;
+  hasQueued(): boolean;
 }
 
 /** A pager that wants `wanted` chunks of one capture and holds those in `held`. */
@@ -181,6 +194,14 @@ function fakePager(wanted: number, maxPages: number, held: Set<number>): FakePag
     maxPages,
     fetchPriority: Array.from({ length: wanted }, (_, chunk) => ({ splats, chunk })),
     getSplatsChunk: (_s, chunk) => (held.has(chunk) ? { page: chunk, lru: 0 } : undefined),
+    fetching: false,
+    queued: false,
+    isFetching() {
+      return this.fetching;
+    },
+    hasQueued() {
+      return this.queued;
+    },
   };
 }
 
@@ -721,7 +742,7 @@ describe("ThreeSplatLayer", () => {
     // 10 wanted, a pool of 8: only 8 count.
     live.pager = fakePager(10, 8, held);
     onDirty();
-    expect(statuses.at(-1)!.pages).toEqual({ resident: 1, wanted: 8 });
+    expect(statuses.at(-1)!.pages).toEqual({ resident: 1, wanted: 8, requested: 10 });
 
     const reported = statuses.length;
     onDirty();
@@ -730,18 +751,177 @@ describe("ThreeSplatLayer", () => {
     held.add(1).add(2);
     onDirty();
     expect(statuses).toHaveLength(reported + 1);
-    expect(statuses.at(-1)!.pages).toEqual({ resident: 3, wanted: 8 });
+    expect(statuses.at(-1)!.pages).toEqual({ resident: 3, wanted: 8, requested: 10 });
 
     // Spark dropped this `onDirty` (still dirty): the next render recounts.
     held.add(3);
     const draw = () =>
       layer.render({} as WebGL2RenderingContext, { defaultProjectionData: { mainMatrix: fixtures.captures[0].mainMatrix } } as never);
     draw();
-    expect(statuses.at(-1)!.pages).toEqual({ resident: 4, wanted: 8 });
+    expect(statuses.at(-1)!.pages).toEqual({ resident: 4, wanted: 8, requested: 10 });
     const afterDraw = statuses.length;
     draw();
     expect(statuses).toHaveLength(afterDraw);
     layer.dispose();
+  });
+
+  /** A layer with one capture loaded and Spark's renderer made, on fake timers from here on. */
+  async function withRenderer() {
+    const spark = fakeSpark();
+    const { d } = deps({ "14/13723/7014": [splat("a", 121.5391, 25.0386)] }, spark);
+    const statuses: SplatStatus[] = [];
+    const layer = new TestSplatLayer(SOURCE, d);
+    layer.onStatus = (s) => statuses.push(s);
+    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.setVisibility(true);
+    await settle();
+    await settle();
+    await spark.finishNext();
+    vi.useFakeTimers();
+    const live = (
+      layer as unknown as {
+        sparkRenderer: { pager: FakePager | undefined; lodDirty: boolean; lastLod?: object; currentLod?: object };
+      }
+    ).sparkRenderer;
+    const onDirty = spark.rendererOptions[0].onDirty as () => void;
+    return { layer, statuses, live, onDirty };
+  }
+
+  /** The `onDirty` a fake Spark renderer was made with. */
+  const onDirtyOf = (renderer: unknown) =>
+    (renderer as { options: { onDirty: () => void } }).options.onDirty;
+
+  // *Loading indicator*, Refining (revision 21): Spark's LoD state reaches the
+  // status, and a change in it alone is reported.
+  test("reports refining while the pager is pending or a traversal is due or running", async () => {
+    const { layer, statuses, live, onDirty } = await withRenderer();
+    try {
+      // No pager yet: not refining, whatever the renderer says.
+      live.lodDirty = true;
+      onDirty();
+      expect(statuses.every((s) => s.refining === false)).toBe(true);
+
+      // Every page in, a traversal due: refining.
+      live.pager = fakePager(4, 8, new Set([0, 1, 2, 3]));
+      onDirty();
+      expect(statuses.at(-1)).toMatchObject({ pages: { resident: 4, wanted: 4, requested: 4 }, refining: true });
+      // Past the hold, so only Spark's own state counts below.
+      vi.advanceTimersByTime(SPLAT_REQUESTED_HOLD_MS);
+
+      // The traversal starts: still refining, and nothing new to report.
+      live.lodDirty = false;
+      live.lastLod = {};
+      const reported = statuses.length;
+      onDirty();
+      expect(statuses).toHaveLength(reported);
+
+      // It ends: settled, reported with the count unchanged.
+      live.currentLod = live.lastLod;
+      onDirty();
+      expect(statuses).toHaveLength(reported + 1);
+      expect(statuses.at(-1)!.refining).toBe(false);
+
+      // The pager takes up work again: refining.
+      live.pager.fetching = true;
+      onDirty();
+      expect(statuses.at(-1)!.refining).toBe(true);
+    } finally {
+      layer.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  // *Loading indicator*, The queue's grace: work queued with no fetch in
+  // flight counts for SPLAT_QUEUE_GRACE_MS, then not; a fetch, however long.
+  test("counts queued work with no fetch in flight as pending for the grace only", async () => {
+    const { layer, statuses, live, onDirty } = await withRenderer();
+    try {
+      live.pager = fakePager(4, 8, new Set([0, 1, 2, 3]));
+      onDirty();
+      vi.advanceTimersByTime(SPLAT_REQUESTED_HOLD_MS);
+      expect(statuses.at(-1)!.refining).toBe(false);
+
+      // A chunk stuck in Spark's queue: refining, until the grace runs out.
+      live.pager.queued = true;
+      onDirty();
+      expect(statuses.at(-1)!.refining).toBe(true);
+      vi.advanceTimersByTime(SPLAT_QUEUE_GRACE_MS - 1);
+      onDirty();
+      expect(statuses.at(-1)!.refining).toBe(true);
+      vi.advanceTimersByTime(1);
+      // Spark marks itself dirty every frame while queued: the next one ends it.
+      onDirty();
+      expect(statuses.at(-1)!.refining).toBe(false);
+
+      // A fetch in flight is pending however long it takes, and resets the grace.
+      live.pager.fetching = true;
+      onDirty();
+      expect(statuses.at(-1)!.refining).toBe(true);
+      vi.advanceTimersByTime(10 * SPLAT_QUEUE_GRACE_MS);
+      onDirty();
+      expect(statuses.at(-1)!.refining).toBe(true);
+      // The fetch ends with its chunk queued: a fresh grace.
+      live.pager.fetching = false;
+      onDirty();
+      expect(statuses.at(-1)!.refining).toBe(true);
+      // Spark consumes it: settled.
+      live.pager.queued = false;
+      onDirty();
+      expect(statuses.at(-1)!.refining).toBe(false);
+    } finally {
+      layer.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  // *Loading indicator*, The hold: with Spark settled, `refining` holds until
+  // `requested` has been unchanged for SPLAT_REQUESTED_HOLD_MS, and its end is
+  // reported with no `onDirty` or render.
+  test("holds refining until requested is unchanged for the hold, on its own timer", async () => {
+    const { layer, statuses, live, onDirty } = await withRenderer();
+    try {
+      live.pager = fakePager(4, 8, new Set([0, 1, 2, 3]));
+      onDirty();
+      expect(statuses.at(-1)!.refining).toBe(true);
+
+      // A recount with `requested` unchanged does not restart the hold.
+      vi.advanceTimersByTime(SPLAT_REQUESTED_HOLD_MS - 1000);
+      onDirty();
+      expect(statuses.at(-1)!.refining).toBe(true);
+      vi.advanceTimersByTime(1000);
+      expect(statuses.at(-1)!.refining).toBe(false);
+
+      // A change restarts it, and one within it restarts it again.
+      live.pager.fetchPriority.push({ splats: {}, chunk: 9 });
+      onDirty();
+      expect(statuses.at(-1)).toMatchObject({ pages: { requested: 5 }, refining: true });
+      vi.advanceTimersByTime(SPLAT_REQUESTED_HOLD_MS - 1000);
+      live.pager.fetchPriority.push({ splats: {}, chunk: 10 });
+      onDirty();
+      vi.advanceTimersByTime(SPLAT_REQUESTED_HOLD_MS - 1);
+      expect(statuses.at(-1)!.refining).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(statuses.at(-1)).toMatchObject({ pages: { requested: 6 }, refining: false });
+
+      // A renderer rebuilt on a new context brings a new pager: its first
+      // count starts the hold afresh, even when it matches the old one.
+      vi.advanceTimersByTime(SPLAT_REQUESTED_HOLD_MS);
+      expect(statuses.at(-1)!.refining).toBe(false);
+      (layer as unknown as { contextChanged(r: unknown): void }).contextChanged({});
+      const rebuilt = (layer as unknown as { sparkRenderer: { pager: FakePager | undefined } }).sparkRenderer;
+      rebuilt.pager = live.pager;
+      onDirtyOf(rebuilt)();
+      expect(statuses.at(-1)!.refining).toBe(true);
+
+      // `dispose` leaves no timer behind.
+      live.pager.fetchPriority.push({ splats: {}, chunk: 11 });
+      onDirty();
+      layer.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      layer.dispose();
+      vi.useRealTimers();
+    }
   });
 
   // *Settings*: Spark does not re-sort or redo the LoD for these alone with

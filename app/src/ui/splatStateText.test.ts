@@ -11,6 +11,7 @@ const status = (s: Partial<SplatStatus>): SplatStatus => ({
   errors: [],
   platformBudget: null,
   pages: null,
+  refining: false,
   ...s,
   drawn: s.drawn ?? s.loaded ?? 0,
 });

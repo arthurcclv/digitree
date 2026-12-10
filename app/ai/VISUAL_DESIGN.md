@@ -168,7 +168,9 @@ Both are the one CSS class, `.map-plate`; each adds only its position.
 The second is the **splat loading indicator** (splat spec, *Loading
 indicator*): the same plate — 11px `--fg-muted` on `--panel`, `--border-subtle`
 border — centred at the top of the viewport between the two toolbars, holding
-the spinner and `Gaussian splats 73% · 146/200 pages` in tabular figures. It
+the spinner and `Gaussian splats 73% · 93/128 pages · 303 requested` in
+tabular figures (and `· refining` once every page is in but the picture is
+still settling). It
 takes a plate for the attribution's reason: one line of status over arbitrary
 imagery, not a scene label. It is `pointer-events: none`, so it never takes a
 gesture or a click, and appears and disappears with the 150ms opacity fade.

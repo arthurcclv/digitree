@@ -1,9 +1,17 @@
 # Gaussian splat layer — spec
 
-> **Status: approved 2026-10-20, implemented. Revision 20 (a loading
+> **Status: approved 2026-10-20, implemented. Revision 21 (the loading
+> indicator stays up until Spark's LoD has settled, reading `· refining`
+> after the last page arrives, and names how many pages the view would want
+> beyond the pool; `PageCount` gains `requested`, `SplatStatus` gains
+> `refining`; amended: `refining` also holds until `requested` has not
+> changed for `SPLAT_REQUESTED_HOLD_MS`, 3 s) — approved 2026-12-10,
+> implemented; the hold approved 2026-12-10, implemented;** see
+> *Changes in revision 21*.
+> Revision 20 (a loading
 > indicator over the viewport: the page pool's resident and wanted pages for
 > the current view, as a percentage and as `resident/wanted`; `SplatStatus`
-> gains `pages`) — approved 2026-12-10, implemented;** see *Changes in
+> gains `pages`) — approved 2026-12-10, implemented; see *Changes in
 > revision 20*.
 > Revision 19 (a click on the
 > map names the tile under it and the scans it was built from, in the
@@ -794,9 +802,11 @@ adapter in tests. A host never passes it.
   `idle`: none known. `loading`: at least one is loading. `ready`: none loading, and
   at least one not failed. `error`: every known capture failed. One failure
   goes into `errors` and does not stop the others.
-- `SplatStatus.pages` (revision 20): `{ resident: number; wanted: number } |
-  null`, the page pool's count for the current view (*Loading indicator*).
-  `null` before Spark's renderer and its pager exist.
+- `SplatStatus.pages` (revision 20): `{ resident: number; wanted: number;
+  requested: number } | null` (`requested`, revision 21), the page pool's
+  count for the current view (*Loading indicator*). `null` before Spark's
+  renderer and its pager exist. `SplatStatus.refining` (revision 21):
+  `boolean`, Spark's LoD not yet settled; `false` before the pager exists.
 
 ## Picking a tile — `probe(lng, lat)` (revision 19)
 
@@ -836,7 +846,7 @@ synchronous and fetches nothing.
   `ai/VISUAL_DESIGN.md` gains no rule. The pure formatting is
   `ui/splatPickText.ts`, as `splatStateText.ts` is the State line's.
 
-## Loading indicator — pages for the view (revision 20)
+## Loading indicator — pages for the view (revisions 20, 21)
 
 What takes time is the page pool filling, not the captures loading: a
 capture counts as loaded as soon as its `SplatMesh` exists (*Level of
@@ -848,23 +858,68 @@ pager. So the indicator counts pages.
   nearest first, then the detail chunks its traversal chose. Only the first
   `pager.maxPages` of them can ever be held (`driveFetchers` fetches nothing
   past the pool), so `wanted = min(fetchPriority.length, maxPages)`.
+- **Requested** (revision 21). `fetchPriority.length` itself: what the view
+  would hold if the pool were large enough. Measured 2026-12-10 on the
+  remote stack's 96 tiles at the home view, 303 to 310 against the 128-page
+  desktop pool: the pool, not the network, bounds the detail. Shown so the
+  reader knows 100 % means the pool is full, not that the view has all it
+  asks for. The pool keeps its size (revision 16).
 - **Resident.** Of those first `wanted` entries, the ones
   `pager.getSplatsChunk(splats, chunk)` finds in the pool. Spark gives a
-  chunk its page when the fetch is processed, a frame or so before its
-  upload reaches the GPU at the next LoD update, so the count can read full
-  a frame before the last detail draws. Accepted.
+  chunk its page when the fetch is processed, before its upload reaches the
+  GPU at the next LoD update and well before a traversal draws from it, so
+  the count reads full before the last detail draws: see *Refining*.
+- **Refining** (revision 21). Each LoD traversal draws only from the pages
+  that were in when it started, and takes 0.55–0.85 s at the 2.5 M desktop
+  budget (measured 2026-12-10, Apple M4). So after the last page arrives,
+  two or three more traversals run before the picture stops changing: 2–3 s
+  in which the count already reads full. `SplatStatus.refining` is true
+  while Spark's LoD has not settled, which is any of: the pager still
+  fetching (`pager.isFetching()`), or holding work for Spark
+  (`pager.hasQueued()`) for less than `SPLAT_QUEUE_GRACE_MS` (1000) with no
+  fetch in flight, a traversal due (`sparkRenderer.lodDirty`), or one running
+  (`sparkRenderer.lastLod !== sparkRenderer.currentLod`: Spark sets
+  `lastLod` when a traversal starts and `currentLod` to it when it ends). In
+  the measurement, the last traversal ended within 0.15 s of the last change
+  on screen. `false` before the pager exists.
+- **The queue's grace.** Spark consumes what `hasQueued()` reports at the
+  start of its next traversal, a frame or so after a fetch settles. But a
+  chunk whose fetch finds the pool with no page to give stays queued in
+  `fetched` until another fetch settles (Spark 2.4.0's `processFetched`
+  returns early), which in a still view with every wanted page in may be
+  never. So queued work with no fetch in flight counts for
+  `SPLAT_QUEUE_GRACE_MS` from when the layer first saw it so, then not. No
+  timer is needed: while anything is queued Spark marks itself dirty every
+  frame, so the layer recounts after each render.
+- **The hold.** `refining` is also true until `requested` has not changed
+  for `SPLAT_REQUESTED_HOLD_MS` (3000, in `constants.ts`). The layer keeps
+  the time `requested` last changed, on the monotonic clock
+  (`performance.now()`; the first count after a pager exists counts as a
+  change, so a renderer rebuilt on a new context starts afresh), and sets a
+  timer for when the hold ends, so a still view, which raises no `onDirty`
+  and no render, still reports `refining` going false. When the timer fires
+  the hold is over, whatever the clock reads. A new change restarts the
+  timer; `dispose` and dropping Spark's renderer clear it. A
+  traversal that leaves `requested` as it was does not restart it. So the
+  plate fades 3 s after the last change in what the view asks for, or once
+  Spark's LoD settles, whichever is later.
 - **Pure.** `pageCount(fetchPriority, maxPages, isResident)` in `pages.ts`
-  returns `{ resident, wanted }`. It reads nothing else of Spark, so the
-  test passes plain objects.
+  returns `{ resident, wanted, requested }`, and `lodRefining({ pending,
+  lodDirty, traversing, holding })` the flag, `pending` being the fetch or
+  the queue within its grace, and `holding` the hold above. They read nothing of Spark themselves,
+  so the tests pass plain values.
 - **When it is read.** On every `SparkRenderer` `onDirty`, after every
   `render` of the layer, and in every `report()`. Spark raises `onDirty`
   after a chunk fetch settles and after an LoD update, but only when it is
   not already dirty, and only a render clears that: a second event in the
   same frame (an LoD update setting a new `fetchPriority` right after a
   fetch) is dropped. The recount after each render catches it. The layer
-  reports only when the pair changed, so a still view sends no status. Only the three pager members above are read; they are
-  public in Spark's types but not documented API, which Spark's exact pin
-  (revision 14) protects. A Spark upgrade must recheck them.
+  reports only when the count or `refining` changed, so a still, settled
+  view sends no status. The members read are the pager's `fetchPriority`,
+  `maxPages`, `getSplatsChunk`, `isFetching` and `hasQueued`, and the renderer's
+  `lodDirty`, `lastLod` and `currentLod`. They are public in Spark's types
+  but not documented API, which Spark's exact pin (revision 14) protects. A
+  Spark upgrade must recheck them.
 - **The count moves both ways.** The LoD tree unfolds as it loads: a chunk's
   children are known only once it has arrived, so `wanted` grows while
   detail streams in, and the percentage can step back (e.g. 40/50, 80 %, then
@@ -872,12 +927,17 @@ pager. So the indicator counts pages.
   percentage always matches the two numbers beside it. A move of the camera
   changes the wanted set, so the counts restart from what the new view needs.
 - **Shown** while all hold: the layer is visible, the zoom is at least
-  `minZoom`, and either `SplatStatus.state` is `loading` or `pages` is not
-  `null` and `resident < wanted`. Hidden otherwise, with the 150 ms fade
+  `minZoom`, and any of: `SplatStatus.state` is `loading`, `pages` is not
+  `null` and `resident < wanted`, or `refining` (revision 21). Hidden
+  otherwise, with the 150 ms fade
   `ai/VISUAL_DESIGN.md` gives anything appearing over the map.
-- **Text.** `Gaussian splats 73% · 146/200 pages`. The percentage is
-  `floor(100 · resident / wanted)`, so it never reads 100 % while a page is
-  missing. With `pages` `null` or `wanted` 0 (Spark still importing, or no
+- **Text.** `Gaussian splats 73% · 93/128 pages`, then, when `requested >
+  wanted`, ` · 303 requested` (revision 21), then, while `refining` with
+  every wanted page resident, ` · refining` (revision 21): `Gaussian splats
+  100% · 128/128 pages · 303 requested · refining`. While pages are still
+  missing `refining` is not shown: the count already says it. The
+  percentage is `floor(100 · resident / wanted)`, so it never reads 100 %
+  while a page is missing. With `pages` `null` or `wanted` 0 (Spark still importing, or no
   LoD update yet): `Gaussian splats` alone. The pure formatting, and the
   shown/hidden rule, are `ui/splatProgressText.ts`, returning the text or
   `null` for hidden. While captures are still `loading` with every wanted
@@ -891,7 +951,7 @@ pager. So the indicator counts pages.
   `resident` stays below `wanted`. Accepted; the State line and the console
   carry the error.
 - **Unchanged:** what loads, what is drawn, the panel's State line, the
-  settings.
+  settings, the pool's size.
 
 ## The GeoLibre record — `splatRecord(settings)`
 
@@ -1103,18 +1163,34 @@ line shows `SPLATS.attribution` while a capture is drawn, as it does the tree mo
 - `splat/records.test.ts`: the record's shape.
 - `splat/pages.test.ts` (revision 20): `pageCount` counts only the first
   `maxPages` entries as wanted, and of them those `isResident` holds; none
-  resident; all resident; an empty list gives `{ 0, 0 }`.
+  resident; all resident; an empty list gives `{ 0, 0, 0 }`; `requested` is
+  the whole list's length (revision 21). `lodRefining` (revision 21) is
+  true for each of `pending`, `lodDirty`, `traversing` and `holding`
+  alone, and false with none.
 - `splat/mount.test.ts` (revision 20), with the fake Spark's renderer
   carrying a fake pager: `pages` is `null` before Spark loads and before
   the pager exists; an `onDirty` after a page becomes resident reports the
   new pair; an `onDirty` with nothing changed reports nothing; a page made
   resident without an `onDirty` is reported after the next render, and a
-  render with nothing changed reports nothing.
+  render with nothing changed reports nothing. Revision 21: `refining` is
+  `false` before the pager exists; it follows a fake pager's `isFetching`
+  and the fake renderer's `lodDirty`, `lastLod` and `currentLod`, and a
+  change in it alone is reported. The hold, on fake timers: with Spark
+  settled, `refining` stays true for `SPLAT_REQUESTED_HOLD_MS` after
+  `requested` last changed and is reported false when it ends, with no
+  `onDirty` or render; a change within the hold restarts it; a recount
+  with `requested` unchanged does not; `dispose` leaves no timer. The
+  queue's grace: queued work with no fetch in flight is `refining` until
+  `SPLAT_QUEUE_GRACE_MS` after it was first seen, then not; a fetch in
+  flight is `refining` however long.
 - `ui/splatProgressText.test.ts` (revision 20): hidden when the layer is
   off, below `minZoom`, or idle with every wanted page resident; shown while
   `loading` with `pages` `null` (`Gaussian splats`), and with
   `resident < wanted` (`Gaussian splats 73% · 146/200 pages`); the
-  percentage is floored (199/200 reads 99 %).
+  percentage is floored (199/200 reads 99 %). Revision 21: shown while
+  `refining` with every page in, reading `· refining`; ` · n requested`
+  only when `requested > wanted`; no `· refining` while pages are missing;
+  hidden once settled with every page in.
 - `ui/splatStateText.test.ts`: the panel's State line, `loading <id>` with one
   loading and `loading k` with several; `· d drawn` only when `drawn` is
   less than `loaded`.
@@ -1246,6 +1322,11 @@ repeated with every tile loaded, on desktop and on iOS, and recorded here.
   (moving both ways) rather than held monotonic, so the percentage matches
   them.
 
+- Revision 21: `ai/DECISIONS.md`, a 2026-12-10 entry: the indicator stays
+  up through Spark's refinement, read from its LoD state, rather than
+  hiding on a full pool; the pool's shortfall is shown, and the pool kept at
+  128 pages; `ai/VISUAL_DESIGN.md`'s indicator example text.
+
 ## Open items
 
 1. **The page pool with the mosaic.** Every tile drawn holds a root page.
@@ -1273,6 +1354,32 @@ repeated with every tile loaded, on desktop and on iOS, and recorded here.
    camera's ground point is behind the centre, so tiles just behind the
    camera may be drawn while tiles near the horizon are hidden. Measuring
    from the camera's ground point instead is the alternative.
+
+## Changes in revision 21
+
+- **The indicator stays up until Spark's LoD has settled** (*Loading
+  indicator*, *Refining*). Measured 2026-12-10 in the browser: the count
+  read 128/128 two to three seconds before the picture stopped changing,
+  because each traversal (0.55–0.85 s) draws only from pages in when it
+  began. The 3 s `lodCleanupTimeoutMs` was ruled out: its one cleanup in
+  that window changed no pixel.
+- **The indicator names what the view would want beyond the pool**
+  (`requested`, ` · n requested`): 303–310 pages against 128. The pool is
+  not enlarged.
+- `PageCount` gains `requested`; `SplatStatus` gains `refining`;
+  `pages.ts` gains `lodRefining`.
+- **Amended: the hold.** `refining` stays true until `requested` has been
+  unchanged for `SPLAT_REQUESTED_HOLD_MS` (3 s), a new constant, on a timer
+  the layer owns.
+- **Amended in review: the queue's grace.** Work Spark holds queued with no
+  fetch in flight counts for `SPLAT_QUEUE_GRACE_MS` (1 s) only, since a
+  chunk fetched into a pool with no page to give stays queued until another
+  fetch, and would keep the plate up indefinitely.
+- Unchanged: what loads, what is drawn, the settings, the State line, the
+  pool's size.
+- In the browser: after a pan the plate reads `· refining` once the count
+  is full, and fades within a fraction of a second of the last change on
+  screen.
 
 ## Changes in revision 20
 

@@ -20,7 +20,7 @@ describe("DEFAULT_SPLAT_SETTINGS", () => {
 describe("splatStatus", () => {
   const err = { id: "a", message: "HTTP 404" };
   const status = (known: number, loaded: number, loading: string[], errors: (typeof err)[], platformBudget: number | null = null) =>
-    splatStatus({ known, loaded, drawn: loaded, loading, errors, platformBudget, pages: null });
+    splatStatus({ known, loaded, drawn: loaded, loading, errors, platformBudget, pages: null, refining: false });
 
   test.each([
     ["idle", 0, 0, [], []],

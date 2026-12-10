@@ -69,6 +69,18 @@ export const SPLAT_DESKTOP_POOL_PAGES = 128;
 export const SPARK_PAGE_SPLATS = 65_536;
 
 /**
+ * How long `requested` must stay unchanged before the loading indicator's
+ * `refining` may go false. See *Loading indicator*, The hold.
+ */
+export const SPLAT_REQUESTED_HOLD_MS = 3000;
+
+/**
+ * How long work Spark holds queued, with no fetch in flight, counts as
+ * pending. See *Loading indicator*, The queue's grace.
+ */
+export const SPLAT_QUEUE_GRACE_MS = 1000;
+
+/**
  * The share of Spark's page pool, in pages, that the drawn captures' root
  * pages may take; the rest is left for detail. See *Which captures load*,
  * Drawn.
