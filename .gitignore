@@ -13,3 +13,6 @@ infra/data/3dgs/
 # The files service's TLS certificate and key, supplied per host (infra/specs/files-http2.md)
 infra/tls/*
 !infra/tls/README.md
+# Per-machine Vite settings, such as VITE_TILES_URL / VITE_FILES_URL (app/src/lib/tiles/specs/origins.md)
+.env.local
+.env.*.local
