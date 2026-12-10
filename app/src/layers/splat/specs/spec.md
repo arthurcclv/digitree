@@ -1,9 +1,14 @@
 # Gaussian splat layer — spec
 
-> **Status: approved 2026-10-20, implemented. Revision 19 (a click on the
+> **Status: approved 2026-10-20, implemented. Revision 20 (a loading
+> indicator over the viewport: the page pool's resident and wanted pages for
+> the current view, as a percentage and as `resident/wanted`; `SplatStatus`
+> gains `pages`) — approved 2026-12-10, implemented;** see *Changes in
+> revision 20*.
+> Revision 19 (a click on the
 > map names the tile under it and the scans it was built from, in the
 > panel: the mount's `probe(lng, lat)`, infra's new `scans` property) —
-> approved 2026-12-01, implemented;** see *Changes in revision 19*.
+> approved 2026-12-01, implemented; see *Changes in revision 19*.
 > Revision 18 (only the nearest
 > loaded captures are drawn, half Spark's page pool's worth, so the rest give
 > their root pages back to detail) — approved 2026-11-30, implemented; see
@@ -123,7 +128,10 @@ Spark draws the captures through its **paged LoD**:
   (`bhatt-lod`), so nothing is built in the browser. It is **chunked**: the
   `.rad` is a small header, and each 64 K-splat chunk is its own file,
   `<stem>-lod-<n>.radc`, beside it, named in the header. `mesh.initialized`
-  waits only for the header. Spark fetches each chunk file whole, as the view
+  does not wait even for the header (corrected in revision 20: Spark 2.4.0's
+  `SplatMesh.asyncInitialize` has no paged branch, so it resolves at once;
+  `PagedSplats` fetches the header in the background, and the pager fetches
+  the root, chunk 0, at the next LoD update). Spark fetches each chunk file whole, as the view
   needs it, directly from `files`. Each chunk carries its own ETag, so
   it can be revalidated on its own. Whether Spark's refetches hit the
   browser's cache was not measured.
@@ -786,6 +794,9 @@ adapter in tests. A host never passes it.
   `idle`: none known. `loading`: at least one is loading. `ready`: none loading, and
   at least one not failed. `error`: every known capture failed. One failure
   goes into `errors` and does not stop the others.
+- `SplatStatus.pages` (revision 20): `{ resident: number; wanted: number } |
+  null`, the page pool's count for the current view (*Loading indicator*).
+  `null` before Spark's renderer and its pager exist.
 
 ## Picking a tile — `probe(lng, lat)` (revision 19)
 
@@ -824,6 +835,63 @@ synchronous and fetches nothing.
   layer clears them. They are `StatLine`s, the panel's existing component, so
   `ai/VISUAL_DESIGN.md` gains no rule. The pure formatting is
   `ui/splatPickText.ts`, as `splatStateText.ts` is the State line's.
+
+## Loading indicator — pages for the view (revision 20)
+
+What takes time is the page pool filling, not the captures loading: a
+capture counts as loaded as soon as its `SplatMesh` exists (*Level of
+detail*), and its root and detail chunks arrive afterwards through Spark's
+pager. So the indicator counts pages.
+
+- **Wanted.** At every LoD update Spark sets `pager.fetchPriority` to the
+  pages the current view needs: the root (chunk 0) of every drawn capture,
+  nearest first, then the detail chunks its traversal chose. Only the first
+  `pager.maxPages` of them can ever be held (`driveFetchers` fetches nothing
+  past the pool), so `wanted = min(fetchPriority.length, maxPages)`.
+- **Resident.** Of those first `wanted` entries, the ones
+  `pager.getSplatsChunk(splats, chunk)` finds in the pool. Spark gives a
+  chunk its page when the fetch is processed, a frame or so before its
+  upload reaches the GPU at the next LoD update, so the count can read full
+  a frame before the last detail draws. Accepted.
+- **Pure.** `pageCount(fetchPriority, maxPages, isResident)` in `pages.ts`
+  returns `{ resident, wanted }`. It reads nothing else of Spark, so the
+  test passes plain objects.
+- **When it is read.** On every `SparkRenderer` `onDirty`, after every
+  `render` of the layer, and in every `report()`. Spark raises `onDirty`
+  after a chunk fetch settles and after an LoD update, but only when it is
+  not already dirty, and only a render clears that: a second event in the
+  same frame (an LoD update setting a new `fetchPriority` right after a
+  fetch) is dropped. The recount after each render catches it. The layer
+  reports only when the pair changed, so a still view sends no status. Only the three pager members above are read; they are
+  public in Spark's types but not documented API, which Spark's exact pin
+  (revision 14) protects. A Spark upgrade must recheck them.
+- **The count moves both ways.** The LoD tree unfolds as it loads: a chunk's
+  children are known only once it has arrived, so `wanted` grows while
+  detail streams in, and the percentage can step back (e.g. 40/50, 80 %, then
+  52/90, 57 %). The indicator shows the counts as they are, so the
+  percentage always matches the two numbers beside it. A move of the camera
+  changes the wanted set, so the counts restart from what the new view needs.
+- **Shown** while all hold: the layer is visible, the zoom is at least
+  `minZoom`, and either `SplatStatus.state` is `loading` or `pages` is not
+  `null` and `resident < wanted`. Hidden otherwise, with the 150 ms fade
+  `ai/VISUAL_DESIGN.md` gives anything appearing over the map.
+- **Text.** `Gaussian splats 73% · 146/200 pages`. The percentage is
+  `floor(100 · resident / wanted)`, so it never reads 100 % while a page is
+  missing. With `pages` `null` or `wanted` 0 (Spark still importing, or no
+  LoD update yet): `Gaussian splats` alone. The pure formatting, and the
+  shown/hidden rule, are `ui/splatProgressText.ts`, returning the text or
+  `null` for hidden. While captures are still `loading` with every wanted
+  page resident it reads `100% · n/n pages`. While the plate fades out it
+  keeps the last text it showed.
+- **Where.** A plate centred at the top of the viewport, between the two
+  toolbars: the spinner, then the text, 11px, on the `--panel` surface with
+  a `--border-subtle` border, as the attribution plate. `pointer-events:
+  none`, so drag, zoom and a tile click pass through it.
+- **A chunk that keeps failing** keeps the plate up: Spark retries it, and
+  `resident` stays below `wanted`. Accepted; the State line and the console
+  carry the error.
+- **Unchanged:** what loads, what is drawn, the panel's State line, the
+  settings.
 
 ## The GeoLibre record — `splatRecord(settings)`
 
@@ -1033,6 +1101,20 @@ line shows `SPLATS.attribution` while a capture is drawn, as it does the tree mo
 - `splat/index.test.ts`: `splatStatus` is `loading` while `loading` is
   non-empty, whatever else holds.
 - `splat/records.test.ts`: the record's shape.
+- `splat/pages.test.ts` (revision 20): `pageCount` counts only the first
+  `maxPages` entries as wanted, and of them those `isResident` holds; none
+  resident; all resident; an empty list gives `{ 0, 0 }`.
+- `splat/mount.test.ts` (revision 20), with the fake Spark's renderer
+  carrying a fake pager: `pages` is `null` before Spark loads and before
+  the pager exists; an `onDirty` after a page becomes resident reports the
+  new pair; an `onDirty` with nothing changed reports nothing; a page made
+  resident without an `onDirty` is reported after the next render, and a
+  render with nothing changed reports nothing.
+- `ui/splatProgressText.test.ts` (revision 20): hidden when the layer is
+  off, below `minZoom`, or idle with every wanted page resident; shown while
+  `loading` with `pages` `null` (`Gaussian splats`), and with
+  `resident < wanted` (`Gaussian splats 73% · 146/200 pages`); the
+  percentage is floored (199/200 reads 99 %).
 - `ui/splatStateText.test.ts`: the panel's State line, `loading <id>` with one
   loading and `loading k` with several; `· d drawn` only when `drawn` is
   less than `loaded`.
@@ -1154,6 +1236,16 @@ repeated with every tile loaded, on desktop and on iOS, and recorded here.
 - `infra/CLAUDE.md`, `infra/README.md`: the table, `georef.csv` and the
   loader's checks on it, the `splats` names, `FILES_PORT`.
 
+- Revision 20: `app/CLAUDE.md` folder map (`splat/pages.ts`,
+  `ui/splatProgressText.ts`); `ai/VISUAL_DESIGN.md`, *Text drawn over the
+  map* and *Map gestures are the map's*: a second plate over the viewport,
+  the splat loading indicator, top-centre and pointer-transparent; a
+  2026-12-10 entry in `ai/DECISIONS.md`: the indicator counts the pager's
+  pages for the view rather than captures or bytes, because a capture is
+  "loaded" before any of its data arrives, and the counts are shown raw
+  (moving both ways) rather than held monotonic, so the percentage matches
+  them.
+
 ## Open items
 
 1. **The page pool with the mosaic.** Every tile drawn holds a root page.
@@ -1181,6 +1273,22 @@ repeated with every tile loaded, on desktop and on iOS, and recorded here.
    camera's ground point is behind the centre, so tiles just behind the
    camera may be drawn while tiles near the horizon are hidden. Measuring
    from the camera's ground point instead is the alternative.
+
+## Changes in revision 20
+
+- **A loading indicator over the viewport** (*Loading indicator*): the
+  percentage and `resident/wanted` pages for the current view, read from
+  Spark's pager.
+- `SplatStatus` gains `pages` (its type, `PageCount`, exported beside
+  `SplatStatus`). A new pure module, `pages.ts`; the layer reads the pager
+  on `onDirty` and after each render, and reports when the pair changes.
+- *Level of detail* is corrected: `mesh.initialized` does not wait for the
+  header in paged mode.
+- Unchanged: what loads, what is drawn, the settings, the State line.
+- In the browser: on a move to a new area the plate appears, counts climb
+  (`wanted` growing as detail unfolds), and it fades once every wanted page
+  is resident; a drag or a tile click through the plate still reaches the
+  map; hiding the layer or zooming below `minZoom` hides it.
 
 ## Changes in revision 19
 

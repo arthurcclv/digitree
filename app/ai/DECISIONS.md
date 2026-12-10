@@ -6,6 +6,26 @@ new entry — the old one stays, marked superseded.
 
 ---
 
+## 2026-12-10 — The splat loading indicator counts the pager's pages for the view, shown raw
+
+**Decision.** (Splat spec revision 20.) The viewport's loading indicator reads
+Spark's pager: of the pages the view wants (`fetchPriority`, capped at the
+pool's `maxPages`), how many are resident. It shows the percentage and
+`resident/wanted` pages, as they are, so the percentage can step back while the
+LoD tree unfolds and `wanted` grows.
+
+**Rules out.** Counting captures (a paged capture counts as loaded before any
+of its data arrives: `mesh.initialized` resolves at once in Spark 2.4.0);
+counting bytes (needs the `.rad` header's chunk sizes, another layer of Spark
+internals, for little gain over equal-sized chunks); holding the percentage
+monotonic (it would disagree with the counts beside it).
+
+**Revisit if** Spark documents a progress API for paged LoD, or an upgrade
+changes `fetchPriority`, `maxPages` or `getSplatsChunk`, which the indicator
+reads although they are not documented API.
+
+---
+
 ## 2026-12-02 — `build-lod.sh`: no argument builds the stale trees, `--all` every tree; its files are the operator's
 
 **Decision.** (`build-lod.md` revision 7, `build-3dgs-tiles.md` revision 2.)

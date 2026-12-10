@@ -31,6 +31,7 @@ import {
   type Splat,
   type SplatSource,
 } from "./schema";
+import { pageCount, type PageCount } from "./pages";
 import { splatStatus, type SplatProbe, type SplatStatus } from "./state";
 import { Residency, type Next } from "./residency";
 import { makeStretch, type Stretch } from "./stretch";
@@ -101,6 +102,8 @@ export class ThreeSplatLayer extends ThreeLayer {
   private view: LocalFrame = { origin: { x: 0, y: 0 }, metre: 1 };
   private anchor: Anchor | null = null;
   private disposed = false;
+  /** The pager's count at the last report. See *Loading indicator*. */
+  private pages: PageCount | null = null;
 
   constructor(
     private readonly source: SplatSource,
@@ -227,6 +230,10 @@ export class ThreeSplatLayer extends ThreeLayer {
     this.camera.matrixWorldInverse.copy(view);
     this.camera.matrixWorld.copy(view).invert();
     this.pass((renderer) => renderer.render(this.scene, this.camera));
+    // Spark drops an `onDirty` raised while it is still dirty from the last
+    // one, which only a render clears; a new `fetchPriority` set then would
+    // go unseen. Recounting after each render catches it.
+    this.recountPages();
   }
 
   dispose(): void {
@@ -419,9 +426,13 @@ export class ThreeSplatLayer extends ThreeLayer {
   private makeSparkRenderer(renderer: THREE.WebGLRenderer): void {
     this.sparkRenderer = new this.spark!.SparkRenderer({
       renderer,
-      // A sort or a load finished. The only repaint the layer asks for, so the
-      // map still goes idle when nothing changes.
-      onDirty: () => this.repaint(),
+      // A sort, an LoD update or a chunk fetch finished. The only repaint the
+      // layer asks for, so the map still goes idle when nothing changes. The
+      // page count may have moved: report it if it did (*Loading indicator*).
+      onDirty: () => {
+        this.repaint();
+        this.recountPages();
+      },
       blurAmount: SPLAT_BLUR_AMOUNT,
       // Draw a per-view budget of splats from every capture's paged tree. The
       // pool bounds what is held; `lodCleanupTimeoutMs` stays Spark's default,
@@ -449,14 +460,37 @@ export class ThreeSplatLayer extends ThreeLayer {
     this.sparkRenderer = null;
   }
 
+  /**
+   * The pager's resident and wanted pages for the view; `null` before the
+   * pager exists. Reads only `fetchPriority`, `maxPages` and `getSplatsChunk`,
+   * which Spark's exact pin protects. See *Loading indicator*.
+   */
+  private readPages(): PageCount | null {
+    const pager = this.sparkRenderer?.pager;
+    if (!pager) return null;
+    return pageCount(pager.fetchPriority, pager.maxPages, ({ splats, chunk }) =>
+      Boolean(pager.getSplatsChunk(splats, chunk)),
+    );
+  }
+
+  /** Report if the pager's count moved since the last report. */
+  private recountPages(): void {
+    if (!samePages(this.pages, this.readPages())) this.report();
+  }
+
   private report(): void {
     if (this.disposed) return;
+    this.pages = this.readPages();
     this.onStatus?.(
       splatStatus({
         ...this.residency.counts(),
         drawn: this.residency.held().filter(({ value }) => value.mesh.visible).length,
         platformBudget: this.sparkRenderer?.defaultSplatTarget() ?? null,
+        pages: this.pages,
       }),
     );
   }
 }
+
+const samePages = (a: PageCount | null, b: PageCount | null): boolean =>
+  a === b || (a !== null && b !== null && a.resident === b.resident && a.wanted === b.wanted);

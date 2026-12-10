@@ -184,13 +184,10 @@ input { font: inherit; }
   gap: 6px;
 }
 
-/* Attribution is a licensing obligation, not decoration: it takes a plate so it
-   stays readable over arbitrary imagery. See the basemaps spec. */
-.map-credit {
+/* The plate: the one treatment for text drawn over the map (VISUAL_DESIGN.md,
+   *Text drawn over the map*). Each use adds only where it sits. */
+.map-plate {
   position: absolute;
-  right: var(--pad);
-  bottom: var(--pad);
-  max-width: calc(100% - 2 * var(--pad));
   display: flex;
   align-items: center;
   gap: 8px;
@@ -202,8 +199,32 @@ input { font: inherit; }
   color: var(--fg-muted);
 }
 
+/* Attribution is a licensing obligation, not decoration: it takes a plate so it
+   stays readable over arbitrary imagery. See the basemaps spec. */
+.map-credit {
+  right: var(--pad);
+  bottom: var(--pad);
+  max-width: calc(100% - 2 * var(--pad));
+}
+
 .map-credit a { color: var(--accent-text); text-decoration: none; }
 .map-credit a:hover { text-decoration: underline; }
+
+/* The splat loading indicator: the second plate over the map, top-centre
+   between the toolbars. It never takes a pointer: gestures and clicks pass
+   through. See the splat spec, *Loading indicator*. */
+.splat-progress {
+  top: var(--pad);
+  left: 50%;
+  transform: translateX(-50%);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 150ms;
+}
+
+.splat-progress[aria-hidden="false"] { opacity: 1; }
 
 /* ------------------------------------------------------------------ panels */
 .panel {

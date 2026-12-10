@@ -1,3 +1,5 @@
+import type { PageCount } from "./pages";
+
 /** A clicked tile, by `probe`. See *Picking a tile* in `specs/spec.md`. */
 export interface SplatProbe {
   id: string;
@@ -18,6 +20,8 @@ export interface SplatStatus {
   errors: { id: string; message: string }[];
   /** Spark's own LoD budget for this device, once Spark has loaded. */
   platformBudget: number | null;
+  /** The page pool's count for the view (*Loading indicator*); `null` before Spark's pager exists. */
+  pages: PageCount | null;
 }
 
 /**

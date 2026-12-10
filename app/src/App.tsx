@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { BASEMAPS, OSM_ATTRIBUTION } from "./layers/basemaps";
 import { DEFAULT_BUILDING_SETTINGS, type BuildingSettings } from "./layers/buildings";
@@ -54,6 +54,7 @@ import { fromLocal, localDate, localMinutes, noonToday, offsetLabel } from "./li
 import { PLACE } from "./place";
 import { cameraReadout } from "./ui/cameraReadout";
 import { splatStateText } from "./ui/splatStateText";
+import { splatProgressText } from "./ui/splatProgressText";
 import { splatPickOf, splatScansText, splatTileText, UNCLICKED, type SplatPick } from "./ui/splatPickText";
 import { Compass } from "./ui/Compass";
 import { TreeCard } from "./ui/TreeCard";
@@ -227,6 +228,11 @@ export default function App() {
     onTreePick: setPickedTree,
     onSplatProbe: (p) => setSplatPick(splatPickOf(p)),
   });
+
+  // The viewport's splat loading indicator; the last text shown stays while it fades out.
+  const splatProgress = splatProgressText(splatStatus, splat.visible, splat.minZoom, camera.zoom);
+  const lastSplatProgress = useRef("");
+  if (splatProgress) lastSplatProgress.current = splatProgress;
 
   // A card for a tree the settings no longer draw would point at nothing.
   useEffect(() => {
@@ -773,6 +779,16 @@ export default function App() {
             </div>
           </div>
 
+          {/* The splat loading indicator (splat spec, *Loading indicator*). Always
+              mounted so it can fade out; it keeps its last text while it does. */}
+          <div
+            className="map-plate splat-progress"
+            aria-hidden={!splatProgress}
+          >
+            <span className="spinner" />
+            <span>{splatProgress ?? lastSplatProgress.current}</span>
+          </div>
+
           <div className="viewport-toolbar viewport-toolbar--right">
             <div className="toolbar-group">
               <LayerMenu
@@ -808,7 +824,7 @@ export default function App() {
 
           {/* Required whenever the map is visible — see the basemaps spec. The
               tree inventory is a second source and so a second obligation. */}
-          <div className="map-credit">
+          <div className="map-plate map-credit">
             <span>{OSM_ATTRIBUTION}</span>
             <span>{TREES.attribution}</span>
             {/* Conditional where the other two are not: the obligation exists

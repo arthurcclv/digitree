@@ -125,6 +125,8 @@ function fakeSpark({
     lodDirty = false;
     /** Spark's pool: what was passed, or its platform default (256 pages on desktop). */
     maxPagedSplats: number;
+    /** Spark makes its pager at the first LoD update; a test sets one. */
+    pager: FakePager | undefined;
     constructor(options: {
       lodSplatCount?: number;
       lodSplatScale?: number;
@@ -162,6 +164,23 @@ function fakeSpark({
       resolvers.splice(at, 1)[0].resolve();
       await new Promise((r) => setTimeout(r, 0));
     },
+  };
+}
+
+/** Spark's pager, as far as the layer reads it (*Loading indicator*). */
+interface FakePager {
+  maxPages: number;
+  fetchPriority: { splats: object; chunk: number }[];
+  getSplatsChunk(splats: object, chunk: number): { page: number; lru: number } | undefined;
+}
+
+/** A pager that wants `wanted` chunks of one capture and holds those in `held`. */
+function fakePager(wanted: number, maxPages: number, held: Set<number>): FakePager {
+  const splats = {};
+  return {
+    maxPages,
+    fetchPriority: Array.from({ length: wanted }, (_, chunk) => ({ splats, chunk })),
+    getSplatsChunk: (_s, chunk) => (held.has(chunk) ? { page: chunk, lru: 0 } : undefined),
   };
 }
 
@@ -674,6 +693,54 @@ describe("ThreeSplatLayer", () => {
     expect(live.lodSplatCount).toBeUndefined();
     expect(live.lodSplatScale).toBe(2);
     expect(statuses.at(-1)!.platformBudget).toBe(2_500_000);
+    layer.dispose();
+  });
+
+  // *Loading indicator*: the pager's count reaches the status on `onDirty`
+  // and after each render, and only when it changed.
+  test("reports the pager's resident and wanted pages on onDirty and render, only when they change", async () => {
+    const spark = fakeSpark();
+    const { d } = deps({ "14/13723/7014": [splat("a", 121.5391, 25.0386)] }, spark);
+    const statuses: SplatStatus[] = [];
+    const layer = new TestSplatLayer(SOURCE, d);
+    layer.onStatus = (s) => statuses.push(s);
+    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.setVisibility(true);
+    await settle();
+    await settle();
+    // Before Spark has loaded: no count.
+    expect(statuses.length).toBeGreaterThan(0);
+    expect(statuses.every((s) => s.pages === null)).toBe(true);
+    await spark.finishNext();
+    // Spark loaded, but no pager until its first LoD update: still no count.
+    expect(statuses.at(-1)!.pages).toBeNull();
+
+    const live = (layer as unknown as { sparkRenderer: { pager: FakePager | undefined } }).sparkRenderer;
+    const onDirty = spark.rendererOptions[0].onDirty as () => void;
+    const held = new Set([0]);
+    // 10 wanted, a pool of 8: only 8 count.
+    live.pager = fakePager(10, 8, held);
+    onDirty();
+    expect(statuses.at(-1)!.pages).toEqual({ resident: 1, wanted: 8 });
+
+    const reported = statuses.length;
+    onDirty();
+    expect(statuses).toHaveLength(reported);
+
+    held.add(1).add(2);
+    onDirty();
+    expect(statuses).toHaveLength(reported + 1);
+    expect(statuses.at(-1)!.pages).toEqual({ resident: 3, wanted: 8 });
+
+    // Spark dropped this `onDirty` (still dirty): the next render recounts.
+    held.add(3);
+    const draw = () =>
+      layer.render({} as WebGL2RenderingContext, { defaultProjectionData: { mainMatrix: fixtures.captures[0].mainMatrix } } as never);
+    draw();
+    expect(statuses.at(-1)!.pages).toEqual({ resident: 4, wanted: 8 });
+    const afterDraw = statuses.length;
+    draw();
+    expect(statuses).toHaveLength(afterDraw);
     layer.dispose();
   });
 

@@ -145,7 +145,7 @@ of the migration and is a change to the tree layer's spec, not to this file.
 
 ### Text drawn over the map
 
-There is one piece: the **attribution line**, which must be visible whenever the
+There are two pieces. The first is the **attribution line**, which must be visible whenever the
 map is (a licensing obligation — see the basemaps spec). It takes a **plate**:
 an 11px `--fg-muted` line on the `--panel` surface with a `--border-subtle`
 border, anchored bottom-right inside the viewport.
@@ -162,6 +162,16 @@ scene labels, because the cases are opposite: that treatment exists for ~100
 transient labels where a plate each would be a grid of rectangles over the
 render. This is one persistent, non-negotiable line of legal text over arbitrary
 imagery, where a plate is the only thing that guarantees it stays readable.
+
+Both are the one CSS class, `.map-plate`; each adds only its position.
+
+The second is the **splat loading indicator** (splat spec, *Loading
+indicator*): the same plate — 11px `--fg-muted` on `--panel`, `--border-subtle`
+border — centred at the top of the viewport between the two toolbars, holding
+the spinner and `Gaussian splats 73% · 146/200 pages` in tabular figures. It
+takes a plate for the attribution's reason: one line of status over arbitrary
+imagery, not a scene label. It is `pointer-events: none`, so it never takes a
+gesture or a click, and appears and disappears with the 150ms opacity fade.
 
 Anything else ever drawn over the map follows the source language instead —
 white glyphs with a 2px black outline, no plate, constant screen size — rather
@@ -323,7 +333,8 @@ than a poster with controls over it.
   layer sync is live), `loading` (neutral blue `#7fb8e6`), and `tile-error`
   (amber on `#4a3410`). The old blinking square is replaced by a labelled badge —
   a blink is motion carrying no more information than a word.
-- **Spinner** (`.spinner`): 12px ring, blue top border, 0.7s spin. Shown beside
+- **Spinner** (`.spinner`): 12px ring, blue top border, 0.7s spin. Shown at the
+  head of the splat loading indicator's plate, and beside
   the `loading` badge while the first tiles parse.
 - **Warning banner** (`.warning-banner`): amber surface and border, for a map
   that is rendering but incomplete — the tile errors `useMapEngine` collects.
@@ -377,7 +388,8 @@ than a poster with controls over it.
   bar. Maintain that split when adding a thin control.
 - **Map gestures are the map's.** The chrome never covers the viewport except for
   the two toolbars and the attribution plate; drag, scroll-zoom and right-drag
-  pitch all stay available across the rest of it.
+  pitch all stay available across the rest of it. The splat loading indicator
+  sits over the map too, but takes no pointer, so gestures pass through it.
 
 ## Motion
 

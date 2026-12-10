@@ -113,6 +113,8 @@ src/
                       captureLocal() — its inverse, for captureAt
       stretch.ts      makeStretch() — the per-axis part of placement, as a
                       Spark world modifier about the capture's origin
+      pages.ts        pageCount() — the pager's resident and wanted pages
+                      for the view, for the loading indicator; pure
       state.ts, constants.ts
       *.test.ts
       specs/spec.md
@@ -158,6 +160,8 @@ src/
     splatStateText.ts the splat panel's State line (pure, tested)
     splatPickText.ts  the splat panel's Tile and Scans lines, for a click
                       (pure, tested)
+    splatProgressText.ts the viewport's splat loading indicator: its text,
+                      or null when hidden (pure, tested)
   App.tsx           the interface: control state, panel, status bar, telemetry
   sources.ts        the app's datasets (TREES, BUILDINGS, SPLATS) — the only place
                     an endpoint lives; layers take them as descriptors
