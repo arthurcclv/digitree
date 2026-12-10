@@ -2,6 +2,22 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { OSM_ATTRIBUTION, OSM_TILEJSON } from "./layers/basemaps";
 import { BUILDINGS, SPLATS, TREES, TREES_SURVEYED } from "./sources";
 
+// `lib/tiles/specs/origins.md`, *Invariants* 2: the defaults hold "with the
+// variables unset". Vite loads `app/.env*` into `import.meta.env` under vitest
+// too, so a per-machine `.env.local` would move the statically imported
+// descriptors. Blank is unset (`originOf`), so stub both blank and re-import.
+async function sourcesWithEnvUnset(): Promise<typeof import("./sources")> {
+  vi.stubEnv("VITE_TILES_URL", "");
+  vi.stubEnv("VITE_FILES_URL", "");
+  vi.resetModules();
+  return import("./sources");
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.resetModules();
+});
+
 describe("TREES_SURVEYED", () => {
   test("is the size of the surveyed inventory infra/ loads", () => {
     expect(TREES_SURVEYED).toBe(162_930);
@@ -17,7 +33,8 @@ describe("TREES_SURVEYED", () => {
 
 describe("TREES", () => {
   // Fetched from Martin directly; see `lib/tiles/specs/origins.md`.
-  test("is Martin's on localhost:3000 by default, under the names in infra/martin.yaml", () => {
+  test("is Martin's on localhost:3000 by default, under the names in infra/martin.yaml", async () => {
+    const { TREES } = await sourcesWithEnvUnset();
     expect(TREES.tiles).toBe("http://localhost:3000/trees/{z}/{x}/{y}");
     expect(TREES.sourceLayer).toBe("trees");
     expect([TREES.minzoom, TREES.maxzoom]).toEqual([14, 20]);
@@ -41,7 +58,8 @@ describe("BUILDINGS", () => {
 });
 
 describe("SPLATS", () => {
-  test("is Martin's and files' on their default localhost ports", () => {
+  test("is Martin's and files' on their default localhost ports", async () => {
+    const { SPLATS } = await sourcesWithEnvUnset();
     expect(SPLATS).toMatchObject({
       tiles: "http://localhost:3000/splats/{z}/{x}/{y}",
       sourceLayer: "splats",
@@ -63,11 +81,6 @@ describe("SPLATS", () => {
 
 // `lib/tiles/specs/origins.md`, *Invariants* 2: the settings move every URL.
 describe("VITE_TILES_URL and VITE_FILES_URL", () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    vi.resetModules();
-  });
-
   test("set the origins of every tile and file URL", async () => {
     vi.stubEnv("VITE_TILES_URL", "http://192.168.81.32:3001/");
     vi.stubEnv("VITE_FILES_URL", "https://192.168.81.32:3443");
