@@ -7,7 +7,8 @@ import type { CustomLayerInterface, CustomRenderMethodInput, Map as MapLibreMap 
 
 /**
  * A MapLibre custom layer drawn with three.js. The base owns the renderer's
- * lifecycle and the `idle` and `moveend` subscriptions; a subclass writes its own `render`
+ * lifecycle, its size (the canvas's), and the `idle`, `moveend` and
+ * `resize` subscriptions; a subclass writes its own `render`
  * (and `prerender`, only if it has offscreen work: MapLibre gives any layer
  * with one an offscreen pass) and wraps its three.js drawing in `pass`.
  */
@@ -45,6 +46,8 @@ export abstract class ThreeLayer implements CustomLayerInterface {
     }
     if (this.viewSettled) map.on("idle", this.onIdle);
     if (this.viewMoved) map.on("moveend", this.onMoveEnd);
+    map.on("resize", this.onResize);
+    this.fitCanvas();
     this.attached?.();
   }
 
@@ -52,6 +55,7 @@ export abstract class ThreeLayer implements CustomLayerInterface {
     // The renderer outlives a style change; only the map reference is dropped.
     this.map?.off("idle", this.onIdle);
     this.map?.off("moveend", this.onMoveEnd);
+    this.map?.off("resize", this.onResize);
     this.map = null;
   }
 
@@ -90,6 +94,26 @@ export abstract class ThreeLayer implements CustomLayerInterface {
   }
 
   private readonly onMoveEnd = (): void => this.viewMoved?.();
+
+  private readonly onResize = (): void => this.fitCanvas();
+
+  /**
+   * three reads the canvas size only when the renderer is made, and a stale
+   * size becomes the viewport after `setRenderTarget(null)`. The target is the
+   * canvas's size, not the drawing buffer's: `setSize` writes `canvas.width`,
+   * so any other value would resize MapLibre's canvas, and the write clears
+   * the buffer, so never mid-frame. The rules are in *Renderer size*,
+   * `specs/spec.md`.
+   */
+  private fitCanvas(): void {
+    const { renderer, gl } = this;
+    if (!renderer || !gl) return;
+    const { width: w, height: h } = gl.canvas;
+    if (!(w > 0 && h > 0)) return;
+    const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+    if (size.x === w && size.y === h) return;
+    renderer.setSize(w, h, false);
+  }
 
   /** Coalesce the bursts of `idle` a single gesture can produce. */
   private readonly onIdle = (): void => {

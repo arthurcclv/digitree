@@ -279,7 +279,7 @@ describe("mountSplat", () => {
     const a = { ...splat("a", 121.539, 25.0386), scans: ["kp_04", "kp_01"] };
     const { d } = deps({ "14/13723/7014": [a] }, spark);
     const layer = new TestSplatLayer(SOURCE, d);
-    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.onAdd(attached().map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();
@@ -412,7 +412,7 @@ describe("ThreeSplatLayer", () => {
   test("fetches nothing and imports nothing while hidden", async () => {
     const { d, fetched, importSpark } = deps({});
     const layer = new TestSplatLayer(SOURCE, d);
-    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.onAdd(attached().map, { canvas: {} } as WebGL2RenderingContext);
     await settle();
     expect(fetched).toEqual([]);
     expect(importSpark).not.toHaveBeenCalled();
@@ -422,7 +422,7 @@ describe("ThreeSplatLayer", () => {
   test("fetches nothing below the min zoom, even when shown", async () => {
     const { d, fetched } = deps({});
     const layer = new TestSplatLayer(SOURCE, d);
-    layer.onAdd(attached(14).map, {} as WebGL2RenderingContext);
+    layer.onAdd(attached(14).map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     expect(fetched).toEqual([]);
@@ -432,7 +432,7 @@ describe("ThreeSplatLayer", () => {
   test("does not import Spark when the tiles hold no capture", async () => {
     const { d, fetched, importSpark } = deps({});
     const layer = new TestSplatLayer(SOURCE, d);
-    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.onAdd(attached().map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     expect(fetched.length).toBeGreaterThan(0);
@@ -453,7 +453,7 @@ describe("ThreeSplatLayer", () => {
     const statuses: SplatStatus[] = [];
     const layer = new TestSplatLayer(SOURCE, d);
     layer.onStatus = (s) => statuses.push(s);
-    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.onAdd(attached().map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();
@@ -481,7 +481,7 @@ describe("ThreeSplatLayer", () => {
     const spark = fakeSpark();
     const { d } = deps({ "14/13723/7014": [splat("a", 121.5391, 25.0386), splat("b", 121.5395, 25.0387)] }, spark);
     const layer = new TestSplatLayer(SOURCE, d);
-    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.onAdd(attached().map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();
@@ -504,7 +504,7 @@ describe("ThreeSplatLayer", () => {
     const { f, map } = attached(17.5, view.centre);
     (map as unknown as { getCenter: () => typeof view.centre }).getCenter = () => view.centre;
     const layer = new TestSplatLayer(SOURCE, d);
-    layer.onAdd(map, {} as WebGL2RenderingContext);
+    layer.onAdd(map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();
@@ -525,7 +525,7 @@ describe("ThreeSplatLayer", () => {
     const { d } = deps({ "14/13723/7014": [splat("a", 121.5391, 25.0386)] }, spark);
     const { f, map } = attached();
     const layer = new TestSplatLayer(SOURCE, d);
-    layer.onAdd(map, {} as WebGL2RenderingContext);
+    layer.onAdd(map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();
@@ -547,7 +547,7 @@ describe("ThreeSplatLayer", () => {
       const { d, fetched, importSpark } = deps({ "14/13723/7014": [splat("a", 121.5391, 25.0386)] });
       const { f, map } = attached(zoom);
       const layer = new TestSplatLayer(SOURCE, d);
-      layer.onAdd(map, {} as WebGL2RenderingContext);
+      layer.onAdd(map, { canvas: {} } as WebGL2RenderingContext);
       layer.setVisibility(visible);
       for (const fn of f.listeners.get("moveend") ?? []) (fn as () => void)();
       await settle();
@@ -574,7 +574,7 @@ describe("ThreeSplatLayer", () => {
     const statuses: SplatStatus[] = [];
     const layer = new TestSplatLayer(SOURCE, d);
     layer.onStatus = (s) => statuses.push(s);
-    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.onAdd(attached().map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();
@@ -593,7 +593,7 @@ describe("ThreeSplatLayer", () => {
     const spark = fakeSpark();
     const { d } = deps({ "14/13723/7014": [splat("a", 121.5391, 25.0386), splat("b", 121.5395, 25.0387)] }, spark);
     const layer = new TestSplatLayer(SOURCE, d);
-    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.onAdd(attached().map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();
@@ -611,7 +611,7 @@ describe("ThreeSplatLayer", () => {
     const b = { ...splat("b", 121.5395, 25.0387), groundZ: 26.1 };
     const { d } = deps({ "14/13723/7014": [a, b] }, spark);
     const layer = new TestSplatLayer(SOURCE, d);
-    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.onAdd(attached().map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();
@@ -643,7 +643,7 @@ describe("ThreeSplatLayer", () => {
     const { d } = deps({ "14/13723/7014": [splat("a", 121.5391, 25.0386)] }, spark);
     const layer = new TestSplatLayer(SOURCE, d);
     before(layer);
-    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.onAdd(attached().map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();
@@ -673,13 +673,13 @@ describe("ThreeSplatLayer", () => {
     const { d } = deps({ "14/13723/7014": [splat("a", 121.5391, 25.0386)] }, spark);
     const { map } = attached();
     const layer = new TestSplatLayer(SOURCE, d);
-    layer.onAdd(map, {} as WebGL2RenderingContext);
+    layer.onAdd(map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();
     await spark.finishNext();
     layer.onRemove();
-    layer.onAdd(map, {} as WebGL2RenderingContext);
+    layer.onAdd(map, { canvas: {} } as WebGL2RenderingContext);
     expect(spark.rendererOptions).toHaveLength(2);
     expect(spark.rendererOptions[1]).toMatchObject({ enableLod: true, numLodFetchers: SPLAT_LOD_FETCHERS });
     layer.dispose();
@@ -704,7 +704,7 @@ describe("ThreeSplatLayer", () => {
     const layer = new TestSplatLayer(SOURCE, d);
     layer.onStatus = (s) => statuses.push(s);
     layer.setLod(1_500_000, 0.5);
-    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.onAdd(attached().map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();
@@ -757,7 +757,7 @@ describe("ThreeSplatLayer", () => {
     d.importSpark = () => new Promise(() => {});
     const layer = new TestSplatLayer(SOURCE, d);
     layer.onStatus = (s) => statuses.push(s);
-    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.onAdd(attached().map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();
@@ -774,7 +774,7 @@ describe("ThreeSplatLayer", () => {
     const statuses: SplatStatus[] = [];
     const layer = new TestSplatLayer(SOURCE, d);
     layer.onStatus = (s) => statuses.push(s);
-    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.onAdd(attached().map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();
@@ -821,7 +821,7 @@ describe("ThreeSplatLayer", () => {
     const statuses: SplatStatus[] = [];
     const layer = new TestSplatLayer(SOURCE, d);
     layer.onStatus = (s) => statuses.push(s);
-    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.onAdd(attached().map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();
@@ -1030,7 +1030,7 @@ describe("ThreeSplatLayer", () => {
     layer.setLod(1_000_000, 0.5);
     layer.setSortRadial(false);
     layer.setConeFoveate(1);
-    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.onAdd(attached().map, { canvas: {} } as WebGL2RenderingContext);
     expect(spark.rendererOptions).toHaveLength(2);
     expect(spark.rendererOptions[1]).toMatchObject({
       lodSplatCount: 1_000_000,
@@ -1047,7 +1047,7 @@ describe("ThreeSplatLayer", () => {
     const spark = fakeSpark();
     const { d } = deps({ "14/13723/7014": [splat("a", 121.5391, 25.0386)] }, spark);
     const layer = new TestSplatLayer(SOURCE, d);
-    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.onAdd(attached().map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();
@@ -1066,7 +1066,7 @@ describe("ThreeSplatLayer", () => {
     const statuses: SplatStatus[] = [];
     const layer = new TestSplatLayer(SOURCE, d);
     layer.onStatus = (s) => statuses.push(s);
-    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.onAdd(attached().map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();
@@ -1092,7 +1092,7 @@ describe("ThreeSplatLayer", () => {
       return new Promise<Response>(() => {});
     }) as typeof fetch;
     const layer = new TestSplatLayer(SOURCE, d);
-    layer.onAdd(attached().map, {} as WebGL2RenderingContext);
+    layer.onAdd(attached().map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     expect(signals.length).toBeGreaterThan(0);
@@ -1117,7 +1117,7 @@ describe("ThreeSplatLayer", () => {
       const spark = fakeSpark();
       const { d } = deps({ [tile]: [s] }, spark);
       const layer = new TestSplatLayer(SOURCE, d);
-      layer.onAdd(attached(17.5, centre).map, {} as WebGL2RenderingContext);
+      layer.onAdd(attached(17.5, centre).map, { canvas: {} } as WebGL2RenderingContext);
       layer.setVisibility(true);
       await settle();
       await settle();
@@ -1175,7 +1175,7 @@ describe("ThreeSplatLayer frame", () => {
     const view = { centre };
     const { map } = attached(17.5, centre);
     (map as unknown as { getCenter: () => typeof centre }).getCenter = () => view.centre;
-    layer.onAdd(map, {} as WebGL2RenderingContext);
+    layer.onAdd(map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();
@@ -1304,7 +1304,7 @@ describe("ThreeSplatLayer drawn", () => {
     (map as unknown as { getCenter: () => typeof centre }).getCenter = () => view.centre;
     const repaint = vi.fn();
     (map as unknown as { triggerRepaint: () => void }).triggerRepaint = repaint;
-    layer.onAdd(map, {} as WebGL2RenderingContext);
+    layer.onAdd(map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();
@@ -1423,7 +1423,7 @@ describe("ThreeSplatLayer unloading", () => {
     const view = { centre };
     const { map } = attached(17.5, centre);
     (map as unknown as { getCenter: () => typeof centre }).getCenter = () => view.centre;
-    layer.onAdd(map, {} as WebGL2RenderingContext);
+    layer.onAdd(map, { canvas: {} } as WebGL2RenderingContext);
     layer.setVisibility(true);
     await settle();
     await settle();

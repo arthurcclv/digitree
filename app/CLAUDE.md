@@ -129,8 +129,9 @@ src/
                       to any GeoLibre map; nativeLayer, fakeMap (tests); its
                       own specs/spec.md
     three/            ThreeLayer — the base of every three.js custom layer:
-                      renderer lifecycle, resetState around each pass,
-                      the settled (idle) and moved (moveend) hooks,
+                      renderer lifecycle and its size (the canvas's,
+                      kept on resize), resetState around each
+                      pass, the settled (idle) and moved (moveend) hooks,
                       mainMatrix projection, decomposeCamera (view +
                       projection, for Spark); its own specs/spec.md
     dag/              the derived-layer DAG: one layer's output feeding

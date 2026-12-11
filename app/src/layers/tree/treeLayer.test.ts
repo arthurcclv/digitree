@@ -39,7 +39,7 @@ function setup(features: ReturnType<typeof feature>[]) {
     triggerRepaint: () => {},
   };
   const layer = new TestTreeLayer({ sourceLayer: "trees", fallbackHeightM: 9.1 });
-  layer.onAdd(map as unknown as MapLibreMap, {} as WebGL2RenderingContext);
+  layer.onAdd(map as unknown as MapLibreMap, { canvas: {} } as WebGL2RenderingContext);
 
   // A camera 300 m straight above the centre, in the instances' frame (y up,
   // z south), turned into the mainMatrix MapLibre would hand the layer.

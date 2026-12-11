@@ -539,6 +539,8 @@ export class ThreeAoLayer extends ThreeLayer {
     this.setMatrix(args);
     this.compUniforms.uInvCanvas.value.set(1 / gl.drawingBufferWidth, 1 / gl.drawingBufferHeight);
     this.pass((renderer) => {
+      // Redundant while the drawing buffer is the canvas's size, which ThreeLayer
+      // keeps the renderer at (three.js host spec, *Renderer size*); harmless.
       renderer.setViewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
       renderer.render(this.compScene, this.camera);
     });

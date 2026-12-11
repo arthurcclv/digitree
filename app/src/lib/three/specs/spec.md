@@ -83,9 +83,10 @@ only publishes its DAG node and draws nothing, so it does not use `pass`.
   drops GPU resources tied to the old context and probes capabilities: AO and
   sunlight drop their render targets and read `EXT_color_buffer_float`. If
   the layer implements `viewSettled`, it subscribes to `idle`; if it
-  implements `viewMoved`, to `moveend`. Last, it calls
-  `attached()`: tree refreshes, and sunlight and AO replan.
-- **`onRemove()`.** Unsubscribes from `idle` and `moveend`, and drops `map`. It keeps the
+  implements `viewMoved`, to `moveend`. It subscribes to `resize` and
+  matches the renderer's size to the canvas (*Renderer size*).
+  Last, it calls `attached()`: tree refreshes, and sunlight and AO replan.
+- **`onRemove()`.** Unsubscribes from `idle`, `moveend` and `resize`, and drops `map`. It keeps the
   renderer, because a style change re-adds the layer against the same
   context.
 - **`viewSettled()`.** A burst of `idle` events inside one task calls it
@@ -113,6 +114,45 @@ reset **after** drawing. MapLibre marks its own state dirty after a custom
 layer (`context.setDirty()`), so no visible change is expected. The reset
 leaves nothing of three.js bound between frames, and it brings sunlight back
 in line with its spec.
+
+### Renderer size
+
+The renderer's size is the canvas's **backing size**, `canvas.width ×
+canvas.height` of the context's canvas (`gl.canvas`), in device pixels, at a
+pixel ratio of 1: `renderer.getDrawingBufferSize()` equals it. That is the
+viewport MapLibre's own painter sets. It is normally the drawing buffer's size
+too. When the browser allocates a smaller drawing buffer than the canvas asks
+for (a large canvas at a high pixel ratio, or memory limits),
+`gl.drawingBufferWidth/Height` fall short, and the canvas size still wins:
+`setSize` writes `canvas.width` and `canvas.height`, so any other value would
+resize MapLibre's canvas. three.js reads the canvas
+size once, when the renderer is made, and never again; MapLibre resizes the
+canvas on its own (`map.resize()`, a container resize, a `devicePixelRatio`
+change). A stale size is invisible while `resetState()` sets the viewport,
+because three's state reset uses the canvas's live size. It shows as soon as
+a pass calls `setRenderTarget(null)` after drawing to a target of its own:
+three then sets the viewport from its stored size. With the renderer made at
+1116 × 842 and the buffer at 2232 × 1572 (DPR 2), Spark's frames that
+regenerate its splats (every frame of a drag) drew them into the bottom-left
+quarter, and Spark sized each splat for half the resolution, because it reads
+`renderSize` from the same stored size.
+
+- The base matches the size in `onAdd`, after the renderer exists, and on
+  every MapLibre `resize` event: `renderer.setSize(w, h, false)` with `w`,
+  `h` the canvas's `width` and `height`, only when they differ from the
+  stored size. A zero-size canvas (a hidden container) is left alone.
+- Never inside `render` or `prerender`. `setSize` writes `canvas.width` and
+  `canvas.height`, and assigning either clears the drawing buffer even to the
+  same value, so mid-frame it would erase what MapLibre has drawn. On
+  `resize`, MapLibre has just resized the canvas and redraws the whole frame
+  next.
+- The pixel ratio is never changed from three's default 1.
+  `setPixelRatio` calls `setSize` with the old size, so it would shrink
+  MapLibre's canvas.
+- AO's explicit `setViewport` to the drawing buffer stays. It is
+  redundant while the drawing buffer is the canvas's size, and harmless.
+  When the browser allocates a smaller buffer, AO's composite uses the
+  buffer's size while the base uses the canvas's.
 
 ## Helpers
 
@@ -158,7 +198,8 @@ overrides, so no WebGL is needed.
 1. Two `onAdd` calls with the same `gl` make one renderer and call
    `contextChanged` once. A different `gl` disposes the old renderer, makes a
    new one, and calls `contextChanged` again.
-2. `onRemove` keeps the renderer and unsubscribes from `idle` and `moveend`.
+2. `onRemove` keeps the renderer and unsubscribes from `idle`, `moveend`
+   and `resize`.
 3. Several `idle` events in one task call `viewSettled` once. A layer without
    `viewSettled` never subscribes to `idle`. A `moveend` calls `viewMoved`
    once, and a layer without `viewMoved` never subscribes to `moveend`.
@@ -183,6 +224,13 @@ overrides, so no WebGL is needed.
    6.10.0; pitch 0°–85°, four bearings, with and without panel padding), each
    times `mercatorFrame` at its view's centre, `decomposeCamera` round-trips
    with relative error < 1e-12 and `det V = 1`.
+11. After `onAdd`, the renderer's drawing-buffer size equals the canvas's
+   `width` and `height`. After the canvas changes and the map fires `resize`,
+   the sizes are equal again. `setSize` is called with `updateStyle = false`,
+   never when the sizes already match, never for a zero-size canvas, and never
+   from `pass`. A context whose drawing buffer is smaller than its canvas
+   leaves `canvas.width` and `canvas.height` as they were. `setPixelRatio` is
+   never called.
 
 ## Out of scope
 

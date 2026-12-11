@@ -6,6 +6,38 @@ new entry — the old one stays, marked superseded.
 
 ---
 
+## 2026-12-10 — `ThreeLayer` keeps three's renderer at the canvas's size
+
+**Decision.** (three.js host spec, *Renderer size*.) The base matches
+`renderer.setSize(w, h, false)` to the canvas's `width` and `height`, at pixel
+ratio 1, in `onAdd` and on every MapLibre `resize`, only when the size
+changed and never for a zero-size canvas. three reads the canvas size once,
+when the renderer is made. Measured in the browser at DPR 2: the renderer
+held 1116 × 842 against a 2232 × 1572 buffer. Every frame Spark regenerated
+its splats (every frame of a drag), it returned to the canvas through
+`setRenderTarget(null)`, which set the viewport from that stale size, so the
+splats drew into the bottom-left quarter and seemed to jump. Spark also sized
+splats from the same size, for half the resolution. Every three.js layer
+gets the fix; AO's own `setViewport` to the drawing buffer stays, now
+redundant.
+
+The canvas's size, not `gl.drawingBufferWidth/Height`: the two are equal
+unless the browser allocates a smaller buffer than the canvas asks for, and
+then `setSize` with the buffer's size would write it into `canvas.width` and
+shrink MapLibre's canvas. The canvas's size is also the viewport MapLibre's
+painter sets.
+
+**Rules out.** Resizing inside `render` or `prerender`: `setSize` writes
+`canvas.width`, which clears MapLibre's buffer even to the same value.
+`setPixelRatio`: it calls `setSize` with the old size and shrank MapLibre's
+canvas when tried in the browser. A per-layer `setViewport` in each pass.
+Sizing to `gl.drawingBufferWidth/Height`, for the reason above.
+
+**Revisit if** a three.js release re-reads the canvas size on its own, or
+MapLibre changes the drawing buffer without a `resize` event.
+
+---
+
 ## 2026-12-10 — The desktop splat pool is 512 pages, roots take 0.3 of it, and desktop draws twice Spark's budget
 
 **Decision.** (Splat spec revision 22.) `SPLAT_DESKTOP_POOL_PAGES` goes from
