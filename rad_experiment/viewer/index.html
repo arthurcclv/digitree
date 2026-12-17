@@ -1,0 +1,109 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>RAD hybrid viewer</title>
+<style>
+  body { margin: 0; overflow: hidden; background: #9db4c8; font: 13px system-ui, sans-serif; }
+  #panel { position: fixed; top: 12px; left: 12px; width: 270px; padding: 12px; border-radius: 8px; background: #111c; color: #fff; display: grid; gap: 8px; }
+  #panel label { display: grid; gap: 2px; }
+  #info { white-space: pre-line; font-variant-numeric: tabular-nums; }
+</style>
+<div id="panel">
+  <label>Tree <select id="tree">
+    <option value="hybrid">Hybrid</option>
+    <option value="hybrid-tint">Hybrid, aerial in magenta</option>
+    <option value="aerial">Aerial only</option>
+    <option value="merged">Merged only</option>
+  </select></label>
+  <label><span>Distance from the target: <b id="distanceText"></b> m</span><input id="distance" type="range" min="1" max="3.2" step="0.005"></label>
+  <label><span>Switch distance: <b id="switchText"></b> m</span><input id="switch" type="range" min="5" max="150" step="1" value="30"></label>
+  <button id="play">Play the approach, 300 → 10 m</button>
+  <div id="info"></div>
+  <div>Drag to orbit, right-drag to pan, wheel to zoom.</div>
+</div>
+<script type="importmap">
+{ "imports": {
+  "three": "/modules/three/build/three.module.js",
+  "three/addons/": "/modules/three/examples/jsm/",
+  "@sparkjsdev/spark": "/modules/@sparkjsdev/spark/dist/spark.module.js"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
+
+const TILE = '32651-352100-2770900';
+const $ = (id) => document.getElementById(id);
+const query = new URLSearchParams(location.search);
+const number = (name, fallback) => (query.has(name) ? Number(query.get(name)) : fallback);
+
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+document.body.append(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9db4c8);
+// MapLibre's default vertical FOV. Spark's pixel limit needs a PerspectiveCamera.
+const camera = new THREE.PerspectiveCamera(36.87, 1, 0.1, 5000);
+camera.up.set(0, 0, 1);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(number('x', 0), number('y', 0), number('z', 27));
+const pitch = THREE.MathUtils.degToRad(number('pitch', 35));
+const heading = THREE.MathUtils.degToRad(number('heading', 0));
+const away = new THREE.Vector3(-Math.sin(heading) * Math.cos(pitch), -Math.cos(heading) * Math.cos(pitch), Math.sin(pitch));
+camera.position.copy(controls.target).addScaledVector(away, number('distance', 120));
+
+const spark = new SparkRenderer({
+  renderer, enableLod: true, pagedExtSplats: true, lodSplatCount: 5_000_000, maxPagedSplats: 512 * 65_536, numLodFetchers: 4,
+});
+scene.add(spark);
+
+let mesh = null;
+let cut = null; // the hybrid's `S`
+async function show(tree) {
+  if (mesh) { scene.remove(mesh); mesh.dispose(); mesh = null; }
+  const report = tree.startsWith('hybrid') ? await (await fetch(`/${tree}/report.json`)).json() : null;
+  if ($('tree').value !== tree) return;
+  cut = report?.cut ?? null;
+  mesh = new SplatMesh({ url: `/${tree}/${TILE}-lod.rad`, paged: true });
+  scene.add(mesh);
+}
+$('tree').value = query.get('tree') ?? 'hybrid';
+$('tree').onchange = () => show($('tree').value);
+$('switch').value = number('switch', 30);
+show($('tree').value);
+
+const distance = () => camera.position.distanceTo(controls.target);
+const setDistance = (d) => camera.position.sub(controls.target).setLength(d).add(controls.target);
+$('distance').oninput = () => setDistance(10 ** Number($('distance').value));
+let approach = null;
+$('play').onclick = () => { approach = performance.now(); };
+
+const size = new THREE.Vector2();
+let frames = 0, fps = 0, since = performance.now();
+renderer.setAnimationLoop((now) => {
+  if (renderer.domElement.clientWidth !== innerWidth || renderer.domElement.clientHeight !== innerHeight) {
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setSize(innerWidth, innerHeight);
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+  }
+  if (approach !== null) {
+    const t = Math.min(1, (now - approach) / 20_000);
+    setDistance(300 * (10 / 300) ** t);
+    if (t === 1) approach = null;
+  }
+  controls.update();
+  // Open a node of size `cut` at the switch distance, whatever the screen.
+  const switchAt = Number($('switch').value);
+  const pixel = (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / renderer.getDrawingBufferSize(size).y;
+  if (mesh) mesh.lodScale = cut === null ? 1 : (switchAt * pixel) / cut;
+  renderer.render(scene, camera);
+
+  frames++;
+  if (now - since > 500) { fps = (frames * 1000) / (now - since); frames = 0; since = now; }
+  $('switchText').textContent = switchAt;
+  $('distanceText').textContent = distance().toFixed(0);
+  if (document.activeElement !== $('distance')) $('distance').value = Math.log10(distance());
+  $('info').textContent = `Splats drawn: ${(spark.activeSplats ?? 0).toLocaleString()}\nFrames: ${fps.toFixed(0)}/s`;
+});
+Object.assign(window, { spark, camera, controls });
+</script>
